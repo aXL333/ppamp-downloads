@@ -180,9 +180,33 @@ h1,h2,h3,p{margin-top:0}h1,h2,h3{font-family:var(--display)}h1{font-size:clamp(7
   .header-cta span{margin-left:4px}
 }
 
-.christmas-dedication{border-top:1px solid #71654c66;padding-top:24px;max-width:560px}
-.christmas-dedication .kicker{margin:0 0 10px;text-transform:uppercase}
-.christmas-dedication p:last-child{margin:0;font:italic clamp(28px,2.5vw,38px)/1.2 Georgia,serif;color:#4d4434}
+.christmas-dedication {
+  margin-top: clamp(44px, 6vw, 84px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(8px, 1.7vw, 24px);
+  text-align: center;
+}
+.christmas-dedication .sprig { width: min(21%, 200px); flex-shrink: 1; }
+.christmas-dedication .sprig:last-child { transform: scaleX(-1); }
+.christmas-dedication div { flex-shrink: 0; }
+.christmas-dedication .kicker {
+  margin: 0 0 10px;
+  font-size: clamp(9px, 1.3vw, 12px);
+  text-transform: uppercase;
+}
+.christmas-dedication p:last-child {
+  margin: 0;
+  font: italic clamp(23px, 5vw, 48px)/1.2 Georgia, serif;
+  color: #104438;
+}
+#roadmap .approach-lede { margin-bottom: 0; }
+@media (max-width: 560px) {
+  .christmas-dedication { gap: 2px; }
+  .christmas-dedication .kicker { letter-spacing: .07em; }
+  .christmas-dedication .sprig { width: 21%; min-width: 0; }
+}
 
 /* Christmas at PP AMP. Keep the lights static, even on low-power devices. */
 :root {
@@ -292,7 +316,7 @@ h1,h2,h3,p{margin-top:0}h1,h2,h3{font-family:var(--display)}h1{font-size:clamp(7
 .release-card { background: linear-gradient(125deg,#ffebaf,#ffc76f); }
 .release-card :focus-visible { outline-color: #54201a; }
 #roadmap h2 em, .christmas-dedication .kicker { color: #9a2540; }
-.christmas-dedication p:last-child { color: #104438; }
+
 @media (max-width: 850px) {
   .vinyl-trim i { left: 4%; top: 72px; width: clamp(34px, 7vw, 54px); }
   .vinyl-trim i:last-child { right: 4%; top: 56px; }
@@ -376,24 +400,70 @@ h1,h2,h3,p{margin-top:0}h1,h2,h3{font-family:var(--display)}h1{font-size:clamp(7
   top: 100%;
   left: 50%;
   transform: translateX(-50%);
-  width: 18rem;
+  width: min(27rem, 100vw - 64px);
   padding-top: 9px;
 }
 .signal:first-child .signal-tip { left: 0; transform: none; }
 .signal:last-child .signal-tip { left: auto; right: 0; transform: none; }
-.signal-tip p {
-  margin: 0;
-  padding: 16px 18px;
+.signal-voice {
+  display: grid;
+  grid-template-columns: 32% minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px 14px 14px;
   border: 1px solid #ffffff30;
   border-top: 2px solid var(--accent);
-  border-radius: 12px;
-  background: #1c1b25;
+  border-radius: 16px;
+  background: radial-gradient(ellipse at left, #46331f, transparent 58%), #1c1b25;
   box-shadow: 0 14px 32px #0009;
-  color: #f6f3ee;
-  font-size: 15px;
-  line-height: 1.5;
 }
-.signal-tip strong { color: var(--accent); }
+.signal-voice img {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 50%;
+  border: 2px solid #ffda78;
+  box-shadow: 0 0 0 4px #ffda7812, 0 0 22px #ffb13d25;
+}
+.signal-voice p {
+  margin: 0;
+  color: #fff9ed;
+  font-size: 15px;
+  line-height: 1.45;
+}
+.signal-voice strong {
+  display: block;
+  color: var(--accent);
+  margin-bottom: 5px;
+  font-size: 14px;
+  letter-spacing: .025em;
+}
+.signal-voice strong::before {
+  content: "";
+  display: inline-block;
+  width: 15px;
+  height: 12px;
+  margin-right: 7px;
+  vertical-align: -.03em;
+  background:
+    linear-gradient(currentColor 0 0) 0 50% / 3px 6px,
+    linear-gradient(currentColor 0 0) 4px 50% / 3px 12px,
+    linear-gradient(currentColor 0 0) 8px 50% / 3px 8px,
+    linear-gradient(currentColor 0 0) 12px 50% / 3px 4px;
+  background-repeat: no-repeat;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .signal[open] .signal-voice img { animation: koala-hello .24s ease-out; }
+  @keyframes koala-hello {
+    from { opacity: .5; transform: translateY(6px) scale(.86) rotate(-7deg); }
+    75% { transform: translateY(-2px) scale(1.03); }
+  }
+}
+@media (max-width: 500px) {
+  .signal-voice { gap: 12px; padding: 12px; grid-template-columns: 28% minmax(0,1fr); }
+  .signal-voice p { font-size: 14px; }
+}
 @media (max-width: 850px) {
   .signal-inner {
     display: grid;
@@ -421,7 +491,7 @@ h1,h2,h3,p{margin-top:0}h1,h2,h3{font-family:var(--display)}h1{font-size:clamp(7
   bottom: 100%;
   padding: 0 0 9px;
 }
-.signal.tip-above .signal-tip p {
+.signal.tip-above .signal-voice {
   border-top: 1px solid #ffffff30;
   border-bottom: 2px solid var(--accent);
 }
