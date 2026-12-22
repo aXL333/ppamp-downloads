@@ -209,24 +209,25 @@ h1,h2,h3,p{margin-top:0}h1,h2,h3{font-family:var(--display)}h1{font-size:clamp(7
 }
 
 .christmas-dedication {
-  margin-top: clamp(44px, 6vw, 84px);
+  margin-top: clamp(36px, 5vw, 66px);
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: clamp(8px, 1.7vw, 24px);
+  gap: clamp(6px, 1.4vw, 18px);
   text-align: center;
 }
-.christmas-dedication .sprig { width: min(21%, 200px); flex-shrink: 1; }
+.christmas-dedication .sprig { width: min(19%, 156px); flex-shrink: 1; }
 .christmas-dedication .sprig:last-child { transform: scaleX(-1); }
 .christmas-dedication div { flex-shrink: 0; }
+.dedication-star { display: block; width: clamp(76px, 12vw, 112px); margin: 0 auto 7px; }
 .christmas-dedication .kicker {
-  margin: 0 0 10px;
-  font-size: clamp(9px, 1.3vw, 12px);
+  margin: 0 0 6px;
+  font-size: clamp(9px, 1.2vw, 11px);
   text-transform: uppercase;
 }
 .christmas-dedication p:last-child {
   margin: 0;
-  font: italic clamp(23px, 5vw, 48px)/1.2 Georgia, serif;
+  font: italic clamp(21px, 4.3vw, 38px)/1.2 Georgia, serif;
   color: #104438;
 }
 #roadmap .approach-lede { margin-bottom: 0; }
