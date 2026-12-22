@@ -200,6 +200,16 @@ h1,h2,h3,p{margin-top:0}h1,h2,h3{font-family:var(--display)}h1{font-size:clamp(7
 .release-card a{margin:0;line-height:1.5}
 .release-copy .hero-actions{flex-wrap:wrap}
 .release-copy>p+p{margin-top:14px}
+.release-copy .recommended-gpu { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; }
+.recommended-gpu span { font:700 12px var(--display); letter-spacing:.1em; text-transform:uppercase; }
+.recommended-gpu strong { color:#ffda8c; font:700 19px var(--display); }
+.release-panel { row-gap:32px; }
+.release-history { grid-column:1/-1; border-top:1px solid #706774; line-height:1.65; }
+.release-history summary { cursor:pointer; padding:18px 0 4px; font:700 16px/1.5 var(--display); color:#ffda8c; }
+.release-history summary:hover { text-decoration:underline; text-underline-offset:4px; }
+.release-history article { margin-top:22px; max-width:70ch; }
+.release-history h3 { font:700 16px/1.5 var(--display); }
+.release-history p { margin:8px 0 0; color:#e7dfe7; }
 
 @media(max-width:440px){
   .header-inner{gap:8px}
