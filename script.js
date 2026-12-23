@@ -1209,16 +1209,149 @@ function installPhysics() {
   scenes.push(booth);
 
   // ---------------------------------------------------------------- the three feature drawings
-  // Two decks: two platters that pull each other into step, as coupled clocks do. The stickers line up when they lock.
+  // Two decks: two platters that pull each other into step, as coupled clocks do. Each one shakes the surface it
+  // stands on, and the two sets of ripples cross. Out of step the pattern slides about; in step it stands still, and
+  // the dust gathers where the surface is calm, as sand does on a speaker. The mixer between them is a crossfader.
   const pair = one(document, '.two-deck-visual');
   if (pair) {
-    const discs = [...pair.querySelectorAll('.disc')].map((el, i) => ({ el, angle: i ? 2.4 : 0, spin: 0, motor: i ? 1.5 : 1.25 }));
-    const bridge = [...pair.querySelectorAll('.bridge i')];
+    const discs = [...pair.querySelectorAll('.disc')].map((el, i) => ({ el, angle: i ? 2.4 : 0, spin: 0, motor: i ? 1.5 : 1.25, was: 0, loud: 0, gain: 1, x: 0, y: 0, r: 60, cells: [] }));
+    const card = pair.closest('.feature'), bridge = one(pair, '.bridge'), label = one(card, '.feature-index'), sheet = layer('pair-canvas', pair, true);
+    const bars = [...bridge.querySelectorAll('i')].map(el => ({ el, h: 1, v: 0, x: 0 }));
+    const mixer = { x: 0, v: 0, homeX: 0, y: 0, h: 60, room: 24 };
     for (const d of discs) d.hold = booth.turnable(d.el, d, 22, () => { d.spin += 13; });
-    let level = 0, run = 0;
+    mixer.hold = holdable(bridge, {
+      down() { mixer.v = 0; },
+      move(h) { mixer.x = clamp(mixer.x + h.dx, -mixer.room, mixer.room); },
+      up(h, tap) { mixer.v = tap ? (mixer.x > 4 ? -260 : mixer.x < -4 ? 260 : 0) : clamp(h.vx, -900, 900); }
+    });
+
+    const CELL = 4, WAVE = 124, TICK = 1 / 120, RIPPLES = 16;
+    const small = document.createElement('canvas'), ink = small.getContext('2d');
+    let area = null, cols = 0, rows = 0, u, v, calm, crowd, keep, fade, tint, picture, left = 0, dust = [], finger = null;
+    const cell = (x, y) => clamp(Math.round((y - area.t) / CELL), 1, rows - 2) * cols + clamp(Math.round((x - area.l) / CELL), 1, cols - 2);
+
+    function lay() { // a fresh surface with the dust spread evenly
+      u.fill(0); v.fill(0); calm.fill(0);
+      dust = Array.from({ length: Math.round(clamp((area.r - area.l) * (area.b - area.t) / 260, 160, 380)) }, () => {
+        const p = { x: 0, y: 0, vx: 0, vy: 0, s: rand(1, 1.9) };
+        do { p.x = rand(area.l + 4, area.r - 4); p.y = rand(area.t + 4, area.b - 8); } while (fade[cell(p.x, p.y)] < .05 || discs.some(d => Math.hypot(p.x - d.x, p.y - d.y) < d.r + 3));
+        return p;
+      });
+    }
+    function dab(x, y, force) {
+      const c = Math.round((x - area.l) / CELL), r = Math.round((y - area.t) / CELL);
+      for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) {
+        if (c + i < 1 || c + i > cols - 2 || r + j < 1 || r + j > rows - 2) continue;
+        v[(r + j) * cols + c + i] += force * Math.exp(-(i * i + j * j) / 4);
+      }
+    }
+    function ripple() {
+      const k = (WAVE / CELL) ** 2 * TICK;
+      for (let r = 1; r < rows - 1; r++) for (let i = r * cols + 1, end = i + cols - 2; i < end; i++) v[i] = (v[i] + (u[i - 1] + u[i + 1] + u[i - cols] + u[i + cols] - 4 * u[i]) * k) * keep[i];
+      for (let i = cols, end = (rows - 1) * cols; i < end; i++) u[i] += v[i] * TICK;
+      for (let c = 0; c < cols; c++) { u[c] = u[c + cols]; u[(rows - 1) * cols + c] = u[(rows - 2) * cols + c]; }
+      for (let r = 0; r < rows; r++) { u[r * cols] = u[r * cols + 1]; u[r * cols + cols - 1] = u[r * cols + cols - 2]; }
+      for (const d of discs) { // under a platter the surface does what the platter does
+        const beat = Math.min(1, 30 / (RIPPLES * Math.abs(d.spin) + 1)) ** 2 * Math.min(1, Math.abs(d.spin) * 1.2);
+        const now = d.gain * (.85 * beat * Math.sin(d.angle * RIPPLES) + d.loud * Math.sin(d.angle * 3));
+        for (const [i, w] of d.cells) { u[i] += (now - u[i]) * w; v[i] *= 1 - w; }
+      }
+      const soft = TICK * 1.6;
+      for (let i = 0; i < u.length; i++) calm[i] += (u[i] * u[i] - calm[i]) * soft;
+    }
+    function drift(dt) {
+      const grip = Math.exp(-dt * 7);
+      crowd.fill(0); // grains need room, so they spread along a line instead of heaping up
+      for (const p of dust) { const i = cell(p.x + rand(-5, 5), p.y + rand(-5, 5)); crowd[i] += 2; crowd[i - 1]++; crowd[i + 1]++; crowd[i - cols]++; crowd[i + cols]++; }
+      for (const p of dust) {
+        const i = cell(p.x, p.y), o = cell(p.x + rand(-5, 5), p.y + rand(-5, 5)), shake = Math.sqrt(calm[i]);
+        const slope = n => calm[i + n] - calm[i - n] - (fade[i + n] - fade[i - n]) * .3 + (crowd[o + n] - crowd[o - n]) * .03; // the edges are uphill
+        // Shaken about, more where it shakes more, and downhill to where it is quiet.
+        const kick = clamp(shake, .06, 1.4) * 420 * Math.sqrt(dt);
+        p.vx = (p.vx - slope(1) * 2000 * dt) * grip + rand(-1, 1) * kick * .32;
+        p.vy = (p.vy - slope(cols) * 2000 * dt) * grip + rand(-1, 1) * kick * .32;
+        const x = p.x, y = p.y;
+        p.x += p.vx * dt; p.y += p.vy * dt;
+        if (!fade[cell(p.x, p.y)] && fade[i]) { p.x = x; p.y = y; p.vx *= -.5; p.vy *= -.5; }
+        for (const d of discs) { // the rim sweeps it along
+          const dx = p.x - d.x, dy = p.y - d.y, q = Math.hypot(dx, dy) || 1;
+          if (q > d.r + 2) continue;
+          const nx = dx / q, ny = dy / q, sweep = clamp(d.spin * d.r, -900, 900) * .3;
+          p.x = d.x + nx * (d.r + 2); p.y = d.y + ny * (d.r + 2);
+          p.vx = -ny * sweep + nx * (30 + Math.abs(sweep) * .5); p.vy = nx * sweep + ny * (30 + Math.abs(sweep) * .5);
+        }
+        if (p.x < area.l + 3) { p.x = area.l + 3; p.vx = Math.abs(p.vx); } else if (p.x > area.r - 3) { p.x = area.r - 3; p.vx = -Math.abs(p.vx); }
+        if (p.y < area.t + 3) { p.y = area.t + 3; p.vy = Math.abs(p.vy); } else if (p.y > area.b - 6) { p.y = area.b - 6; p.vy = -Math.abs(p.vy); }
+      }
+    }
+    function draw() {
+      const g = sheet.ctx, px = picture.data;
+      for (let r = 0, i = 0; r < rows; r++) for (let c = 0; c < cols; c++, i++) {
+        // Only the crests are lit: gold by the first deck, pink by the second.
+        const up = Math.max(0, u[i]), k = i * 4;
+        px[k] = 255; px[k + 1] = 218 - 118 * tint[c]; px[k + 2] = 120 + 10 * tint[c];
+        px[k + 3] = Math.min(1, up * up * 2.6) * 74 * fade[i];
+      }
+      ink.putImageData(picture, 0, 0);
+      g.clearRect(0, 0, sheet.w, sheet.h);
+      g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+      g.drawImage(small, -CELL / 2, -CELL / 2, cols * CELL, rows * CELL);
+      const middle = (discs[0].x + discs[1].x) / 2;
+      for (const side of [0, 1]) {
+        g.fillStyle = side ? '#ff8fa3' : '#ffe2a0';
+        g.beginPath();
+        for (const p of dust) if ((p.x > middle) === !!side) g.rect(p.x - area.l - p.s / 2, p.y - area.t - p.s / 2, p.s, p.s);
+        g.fill();
+      }
+    }
+    card.addEventListener('pointermove', e => {
+      if (!running || !area || discs.some(d => d.hold.held) || mixer.hold.held) { finger = null; return; }
+      const box = pair.getBoundingClientRect(), x = e.clientX - box.left - pair.clientLeft, y = e.clientY - box.top;
+      if (finger && y < area.b) {
+        const far = Math.hypot(x - finger.x, y - finger.y);
+        if (far < 90) dab(x, y, -Math.min(7, far * .55));
+        for (const p of dust) { const k = Math.max(0, 1 - Math.hypot(p.x - x, p.y - y) / 26); if (k) { p.vx += (x - finger.x) * k * 9; p.vy += (y - finger.y) * k * 9; } }
+      }
+      finger = { x, y };
+    }, { passive: true });
+    card.addEventListener('pointerleave', () => { finger = null; });
+
     scenes.push({
-      el: pair, measure() {}, start() { discs[1].angle = discs[0].angle + 2.6; }, release() { for (const d of discs) d.hold.release(); },
-      stop() { this.release(); for (const d of discs) { d.el.style.rotate = ''; d.spin = 0; } for (const b of bridge) b.style.transform = ''; },
+      el: pair,
+      measure() {
+        const l = -pair.offsetLeft, t = -pair.offsetTop, w = card.clientWidth, h = pair.offsetTop + pair.offsetHeight + 6;
+        if (area && sheet.w === w && sheet.h === h) return;
+        area = { l, t, r: l + w, b: t + h };
+        sheet.size(w, h);
+        sheet.el.style.left = l + 'px'; sheet.el.style.top = t + 'px';
+        cols = Math.ceil(w / CELL) + 1; rows = Math.ceil(h / CELL) + 1;
+        small.width = cols; small.height = rows;
+        picture = ink.createImageData(cols, rows);
+        u = new Float32Array(cols * rows); v = new Float32Array(cols * rows); calm = new Float32Array(cols * rows); crowd = new Float32Array(cols * rows);
+        // It dies away towards the edges and the words, so they stay clear and little comes back to blur the pattern.
+        const words = document.createRange(); words.selectNodeContents(label);
+        const at = words.getBoundingClientRect(), from = card.getBoundingClientRect(), tag = { l: at.left - from.left - 6, r: at.right - from.left + 6, t: at.top - from.top - 5, b: at.bottom - from.top + 5 };
+        fade = Float32Array.from({ length: cols * rows }, (_, i) => { const r = Math.floor(i / cols), c = i % cols, x = c * CELL, y = r * CELL;
+          const off = Math.hypot(Math.max(tag.l - x, 0, x - tag.r), Math.max(tag.t - y, 0, y - tag.b)) / CELL;
+          const k = clamp(Math.min(Math.min(r, rows - 1 - r, c, cols - 1 - c) / 9, off / 4), 0, 1);
+          return k * k * (3 - 2 * k); });
+        keep = fade.map(k => Math.exp(-TICK * (1.1 + 16 * (1 - k))));
+        for (const d of discs) {
+          d.r = d.el.offsetWidth / 2; d.x = d.el.offsetLeft + d.r; d.y = d.el.offsetTop + d.r; d.cells = [];
+          for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) { const w = clamp((d.r - 1 - Math.hypot(l + c * CELL - d.x, t + r * CELL - d.y)) / CELL + .5, 0, 1); if (w) d.cells.push([r * cols + c, w]); }
+        }
+        mixer.homeX = bridge.offsetLeft + bridge.offsetWidth / 2; mixer.y = bridge.offsetTop; mixer.h = bridge.offsetHeight;
+        bars.forEach(b => { b.x = b.el.offsetLeft + b.el.offsetWidth / 2 - bridge.offsetWidth / 2; });
+        tint = Float32Array.from({ length: cols }, (_, c) => { const k = clamp((l + c * CELL - discs[0].x) / (discs[1].x - discs[0].x), 0, 1); return k * k * (3 - 2 * k); });
+        lay();
+      },
+      start() { discs[1].angle = discs[0].angle + 2.6; },
+      release() { for (const d of discs) d.hold.release(); mixer.hold.release(); },
+      stop() {
+        this.release(); area = null; mixer.x = mixer.v = 0; bridge.style.translate = '';
+        for (const d of discs) { d.el.style.rotate = ''; d.spin = d.loud = 0; }
+        for (const b of bars) { b.el.style.transform = ''; b.h = 1; b.v = 0; }
+      },
       step(dt) {
         const gap = near(discs[1].angle - discs[0].angle);
         discs.forEach((d, i) => {
@@ -1226,13 +1359,29 @@ function installPhysics() {
           d.spin += ((d.motor - d.spin) * 1.3 + Math.sin(gap) * (i ? -2.6 : 2.6)) * dt;
           d.angle += d.spin * dt;
         });
-        discs.forEach(d => { d.el.style.rotate = d.angle + 'rad'; });
-        level += (Math.min(1, Math.abs(gap) + Math.abs(discs[1].spin - discs[0].spin) * .12) - level) * dt * 7;
-        run += dt * (5 + level * 16);
-        bridge.forEach((b, i) => {
-          const even = .82 + .18 * Math.sin(run), rough = .28 + .72 * Math.abs(Math.sin(run * (1 + i * .37) + i * 2));
-          b.style.transform = 'scaleY(' + (even + (rough - even) * Math.min(1, level * 1.4)).toFixed(3) + ')';
+        // The crossfader slides, and stays where it is put.
+        if (!mixer.hold.held) {
+          mixer.v *= Math.exp(-dt * 5); mixer.x += mixer.v * dt;
+          if (Math.abs(mixer.x) > mixer.room) { mixer.x = Math.sign(mixer.x) * mixer.room; mixer.v = 0; }
+        }
+        const side = mixer.x / mixer.room;
+        discs[0].gain = clamp(1.1 - Math.max(0, side) * 1.1, 0, 1); discs[1].gain = clamp(1.1 + Math.min(0, side) * 1.1, 0, 1);
+        for (const d of discs) { // a scratch is loud
+          d.loud = Math.min(1.5, d.loud * Math.exp(-dt * 2.6) + Math.abs(d.spin - d.was) * .05); d.was = d.spin;
+          d.el.style.rotate = d.angle + 'rad';
+        }
+        left = Math.min(left + dt, .04);
+        while (left >= TICK) { left -= TICK; ripple(); }
+        drift(dt);
+        // The meters stand on springs, over the same surface.
+        bars.forEach((b, i) => {
+          const x = mixer.homeX + mixer.x + b.x, up = Math.abs(u[cell(x, mixer.y - 8)]) + Math.abs(u[cell(x, mixer.y + mixer.h + 8)]);
+          b.v += ((.3 + Math.min(1, up * (i % 2 ? .75 : .95)) - b.h) * 420 - b.v * 13) * dt;
+          b.h = clamp(b.h + b.v * dt, .12, 1.12);
+          b.el.style.transform = 'scaleY(' + b.h.toFixed(3) + ')';
         });
+        bridge.style.translate = mixer.x.toFixed(2) + 'px 0';
+        draw();
         return true;
       }
     });
@@ -2003,6 +2152,9 @@ function installPhysics() {
     wake();
   }
   for (const s of scenes) { s.visible = false; watcher.observe(s.el); }
+  // A resized window or a turned phone moves the cards, so what is drawn on them is measured again.
+  const resized = new ResizeObserver(() => { for (const s of scenes) if (s.visible && running && s.el.closest('.feature')) s.measure(); wake(); });
+  for (const s of scenes) if (s.el.closest('.feature')) resized.observe(s.el.closest('.feature'));
   new MutationObserver(syncMotion).observe(motionToggle, { attributes: true, attributeFilter: ['aria-pressed'] });
   syncMotion();
 }

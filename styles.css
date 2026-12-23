@@ -680,3 +680,11 @@ html:not(.physics) .flow-canvas { display: none; }
 .physics .flow-node, .physics .flow-node.active { background: transparent; box-shadow: none; }
 .physics .flow-line { opacity: 0; }
 .physics .library-visual > span { will-change: translate, rotate; }
+
+/* The two decks stand on a surface that ripples, drawn under them. */
+.disc { height: auto; } /* round at every width, not just the widest */
+.pair-canvas { position: absolute; pointer-events: none; }
+html:not(.physics) .pair-canvas { display: none; }
+.physics .feature-large { position: relative; }
+.physics .bridge { cursor: grab; touch-action: pan-y; user-select: none; -webkit-tap-highlight-color: transparent; }
+.physics .bridge.held { cursor: grabbing; }
