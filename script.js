@@ -1877,7 +1877,7 @@ function installPhysics() {
   }
 
   // ---------------------------------------------------------------- the pile at the end: rigid bodies
-  // Records, koala coins, knobs and baubles. Grab one, throw it, or tap to pop it. Eight small steps a frame, each
+  // Records, coins of DnB Koala and the Power Pets, knobs and baubles. Grab one, throw it, or tap to pop it. Eight small steps a frame, each
   // solving where things are and reading the speed back from that, which is what lets a heap come to rest.
   const footer = one(document, '.site-footer');
   if (footer) {
@@ -1885,9 +1885,12 @@ function installPhysics() {
     box.className = 'pile';
     box.setAttribute('aria-hidden', 'true');
     footer.before(box);
-    const sheet = layer('pile-canvas', box, false), FACES = ['mixing', 'focused', 'gaming', 'sideeye'];
+    const sheet = layer('pile-canvas', box, false), KOALAS = ['mixing', 'focused', 'gaming', 'sideeye'];
+    // The Power Pets, in the order they sit on power-pets.webp, each with the glow and the dark of its coin.
+    const PETS = [['#ff9a4d', '#5a1710'], ['#3fae66', '#04180f'], ['#c79bff', '#3f2378'], ['#8fa2ff', '#171c4c'], ['#2f9ad6', '#04142f'], ['#d8f1ff', '#2560a8'],
+      ['#ffd66b', '#6b4408'], ['#ffc27a', '#8a3b1c'], ['#6fe0cb', '#0b4141'], ['#ff8fa6', '#6b1733'], ['#b08cff', '#2f1c62']], PET = 176;
     const LABELS = [['#ff506c', '#ffe4a2'], ['#65f5ca', '#083b33'], ['#ffce66', '#5b2413'], ['#c18aff', '#2a1748'], ['#7da6ff', '#10214a']];
-    let bodies = [], w = 0, h = 0, left = 0, quiet = 0, grab = null, faces = null;
+    let bodies = [], w = 0, h = 0, left = 0, quiet = 0, grab = null, cast = null;
     const G = 1900, SUBS = 8, STEP = 1 / 480;
 
     function sprite(r, draw) {
@@ -1930,15 +1933,18 @@ function installPhysics() {
         for (let i = -2; i <= 2; i++) { g.beginPath(); g.arc(i * r * .42, 0, r * .085, 0, TAU); g.fill(); }
         g.restore();
       },
-      koala(g, r, _, face) {
+      coin(g, r, _, who) {
         disc(g, r, '#ffce66');
         ring(g, r - 1.5, 2, '#fff1bd');
-        disc(g, r * .86, '#17222f');
-        if (face?.naturalWidth) {
+        const back = g.createRadialGradient(0, -r * .1, r * .1, 0, 0, r * .9);
+        back.addColorStop(0, who.back[0]); back.addColorStop(1, who.back[1]);
+        disc(g, r * .86, back);
+        if (who.img.naturalWidth) {
           g.save();
           g.beginPath(); g.arc(0, 0, r * .86, 0, TAU); g.clip();
           g.imageSmoothingQuality = 'high';
-          g.drawImage(face, -r * .9, -r * .9, r * 1.8, r * 1.8);
+          if (who.at === undefined) g.drawImage(who.img, -r * .9, -r * .9, r * 1.8, r * 1.8);
+          else g.drawImage(who.img, who.at % 4 * PET, Math.floor(who.at / 4) * PET, PET, PET, -r * .87, -r * .87, r * 1.74, r * 1.74);
           g.restore();
         }
       }
@@ -1959,15 +1965,16 @@ function installPhysics() {
       coin(g, r) { const s = g.createLinearGradient(-r, -r, r, r); s.addColorStop(0, '#ffffff40'); s.addColorStop(.45, '#ffffff00'); s.addColorStop(1, '#0a040f55'); disc(g, r, s); }
     };
     function picture(b) {
-      b.skin = sprite(b.r, (g, r) => MAKE[b.kind](g, r, b.colour, b.face));
-      b.light = sprite(b.r, (g, r) => LIGHT[{ record: 'record', koala: 'coin' }[b.kind] || 'ball'](g, r));
+      b.skin = sprite(b.r, (g, r) => MAKE[b.kind](g, r, b.colour, b.who));
+      b.light = sprite(b.r, (g, r) => LIGHT[{ record: 'record', coin: 'coin' }[b.kind] || 'ball'](g, r));
     }
     function fill() {
       const base = clamp(w / 24, 24, 46), count = Math.round(clamp(w * h / (base * base * 9.6), 12, 34));
+      let coins = 0;
       bodies = Array.from({ length: count }, (_, i) => {
-        const kind = i % 7 === 3 ? 'knob' : i % 3 === 1 ? 'koala' : i % 5 === 2 ? 'bauble' : 'record';
-        const r = base * { record: rand(.92, 1.3), koala: rand(.8, 1.05), knob: rand(.6, .8), bauble: rand(.46, .66) }[kind];
-        const b = { kind, r, colour: LABELS[(i + Math.floor(i / 5)) % LABELS.length], face: faces?.[i % FACES.length], held: false, fresh: true,
+        const kind = i % 7 === 3 ? 'knob' : i % 3 === 1 ? 'coin' : i % 5 === 2 ? 'bauble' : 'record';
+        const r = base * { record: rand(.92, 1.3), coin: rand(.86, 1.1), knob: rand(.6, .8), bauble: rand(.46, .66) }[kind];
+        const b = { kind, r, colour: LABELS[(i + Math.floor(i / 5)) % LABELS.length], who: kind === 'coin' ? cast[coins++ % cast.length] : null, held: false, fresh: true,
           x: rand(r, w - r), y: -r - 40 - i * 46, a: rand(0, TAU), vx: rand(-90, 90), vy: 0, va: rand(-3, 3) };
         b.im = 1 / (r * r); b.ii = 2 * b.im / (r * r); // a disc: half m r squared
         picture(b);
@@ -2088,12 +2095,18 @@ function installPhysics() {
         if (nw === w && nh === h && bodies.length) return;
         w = nw; h = nh;
         sheet.size(w, h);
-        if (!faces) faces = FACES.map((name, i) => {
-          const img = new Image();
-          img.onload = () => { for (const b of bodies) if (b.kind === 'koala' && b.face === img) picture(b); quiet = 0; wake(); };
-          img.src = './koala-' + name + '.webp';
-          return img;
-        });
+        if (!cast) { // the koala always, and the others in a new order each visit
+          const load = src => {
+            const img = new Image();
+            img.onload = () => { for (const b of bodies) if (b.kind === 'coin' && b.who.img === img) picture(b); quiet = 0; wake(); };
+            img.src = src;
+            return img;
+          };
+          const pets = load('./power-pets.webp');
+          cast = PETS.map((back, at) => ({ img: pets, at, back }));
+          for (let i = cast.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [cast[i], cast[j]] = [cast[j], cast[i]]; }
+          cast.splice(Math.floor(rand(0, 3)), 0, { img: load('./koala-' + KOALAS[Math.floor(Math.random() * KOALAS.length)] + '.webp'), back: ['#17222f', '#17222f'] });
+        }
         hands.release();
         fill();
       },
