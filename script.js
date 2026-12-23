@@ -85,233 +85,1642 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') closeHighlights();
 });
 
-// Lightweight pointer physics for the illustrated vinyl. The mixer never plays audio.
-function installVinylPhysics() {
+// Physics for the things already drawn on the page. The mixer never plays audio, no wording is added, and with
+// motion paused (or reduced motion asked for) the page is the still version from the HTML and CSS.
+// Left alone on purpose: the downloads, the library notice and the dedication.
+function installPhysics() {
   const intro = document.querySelector('.mystery-intro');
   const trim = intro?.querySelector('.vinyl-trim');
-  if (!trim || !heroArt || !motionToggle) return;
+  const title = intro?.querySelector('.mystery-title');
+  if (!trim || !title || !heroArt || !motionToggle) return;
 
+  const TAU = Math.PI * 2;
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
-  const discs = [...document.querySelectorAll('.vinyl-trim i, .hero-art .record')].map((el, i) => ({
-    el, hanging: i < 2, direction: i % 2 ? -1 : 1, angle: 0, velocity: 0, grab: null
-  }));
-  const ornaments = discs.filter(d => d.hanging);
-  const snow = document.createElement('canvas');
-  snow.className = 'snow';
-  snow.setAttribute('aria-hidden', 'true');
-  intro.prepend(snow);
-  const ctx = snow.getContext('2d');
-  const flakes = [];
-  let width, height, running = false, frame = 0, last = 0, drawn = 0;
-  const visible = new Set();
-  let breeze = null;
+  const near = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
+  const rand = (min, max) => min + Math.random() * (max - min);
+  const one = (root, selector) => root.querySelector(selector);
 
-  function measure() {
-    width = intro.clientWidth;
-    height = intro.clientHeight;
-    const scale = Math.min(window.devicePixelRatio || 1, 1.5);
-    snow.width = Math.round(width * scale);
-    snow.height = Math.round(height * scale);
-    ctx?.setTransform(scale, 0, 0, scale, 0, 0);
-    flakes.length = 0;
-    const count = clamp(Math.round(width * height / 9500), 25, 130);
-    for (let i = 0; i < count; i++) {
-      const r = .7 + Math.random() * 1.7;
-      flakes.push({ x: Math.random() * width, y: Math.random() * height,
-        r, vx: 0, vy: 0, phase: Math.random() * 6.28 });
-    }
-    for (const d of ornaments) {
-      const drop = d.el.offsetTop;
-      d.length = drop + d.el.offsetWidth / 2;
-      const gap = d.direction > 0 ? d.el.offsetLeft : trim.clientWidth - d.el.offsetLeft - d.el.offsetWidth;
-      d.edge = Math.asin(clamp((gap - 4) / d.length, .12, .78));
-      d.el.style.transformOrigin = '50% -' + drop + 'px';
-    }
-    wake();
+  let running = false, frame = 0, last = 0;
+  const scenes = [];
+
+  function layer(name, parent, before) {
+    const el = document.createElement('canvas');
+    el.className = name;
+    el.setAttribute('aria-hidden', 'true');
+    before ? parent.prepend(el) : parent.append(el);
+    return { el, ctx: el.getContext('2d'), scale: 1, size(w, h) {
+      this.scale = Math.min(window.devicePixelRatio || 1, 1.5);
+      el.width = Math.round(w * this.scale);
+      el.height = Math.round(h * this.scale);
+      el.style.width = w + 'px';
+      el.style.height = h + 'px';
+      this.ctx.setTransform(this.scale, 0, 0, this.scale, 0, 0);
+      this.w = w; this.h = h;
+    } };
   }
 
-  function snowfall(dt, now) {
-    ctx.clearRect(0, 0, width, height);
-    for (const f of flakes) {
-      if (breeze) {
-        const dx = f.x - breeze.x, dy = f.y - breeze.y;
-        const force = Math.max(0, 1 - Math.hypot(dx, dy) / 106);
-        f.vx += (dx - dy * .4) * force * dt * 12;
-        f.vy += (dy + dx * .4) * force * dt * 12;
-      }
-      f.vx *= Math.exp(-dt * 3);
-      f.vy *= Math.exp(-dt * 3);
-      f.x += (Math.sin(now * .0008 + f.phase) * 13 + f.vx) * dt;
-      f.y += ((8 + f.r * 11) + f.vy) * dt;
-      if (f.y > height + 4) { f.y = -3; f.x = Math.random() * width; }
-      if (f.x < -4) f.x = width + 3;
-      if (f.x > width + 4) f.x = -3;
-      ctx.globalAlpha = (.25 + f.r * .21) * (.8 + .2 * Math.cos(now * .002 + f.phase));
-      ctx.fillStyle = f.r > 2 ? '#ffdfa4' : '#e3fffa';
-      ctx.beginPath();
-      if (f.r > 2) {
-        ctx.ellipse(f.x, f.y, f.r * 2, .85, 0, 0, Math.PI * 2);
-        ctx.moveTo(f.x + .85, f.y);
-        ctx.ellipse(f.x, f.y, .85, f.r * 2, 0, 0, Math.PI * 2);
-      } else ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  function wake() {
-    if (running && !frame && !document.hidden && visible.size)
-      frame = requestAnimationFrame(tick);
-  }
-
-  function tick(now) {
-    frame = 0;
-    if (!running || document.hidden || !visible.size) { last = 0; return; }
-    const dt = Math.min(.04, (now - (last || now)) / 1000);
-    last = now;
-    const snowy = ctx && visible.has(intro);
-    if (snowy && now - drawn >= 32) {
-      snowfall(Math.min(.06, (now - drawn) / 1000), now);
-      drawn = now;
-    }
-    let moving = false;
-    for (const d of discs) {
-      if (d.grab || (!d.velocity && (!d.hanging || !d.angle))) continue;
-      if (d.hanging) {
-        // A damped pendulum. Shorter strings swing faster.
-        d.velocity -= (5300 / d.length) * Math.sin(d.angle) * dt;
-        d.velocity *= Math.exp(-1.55 * dt);
-        d.angle += d.velocity * dt;
-        const limit = d.angle * d.direction > 0 ? d.edge : .88;
-        if (Math.abs(d.angle) > limit) {
-          d.angle = Math.sign(d.angle) * limit;
-          d.velocity *= -.32;
-        }
-        if (Math.abs(d.angle) < .0015 && Math.abs(d.velocity) < .008) d.angle = d.velocity = 0;
-      } else {
-        // The base CSS spin resumes while the extra momentum decays.
-        d.angle += d.velocity * dt;
-        d.velocity *= Math.exp(-3.6 * dt);
-        if (Math.abs(d.velocity) < .012) d.velocity = 0;
-      }
-      paint(d);
-      moving = true;
-    }
-    if (snowy || moving) wake();
-  }
-
-  function paint(d) {
-    d.el.style.rotate = d.angle + 'rad';
-  }
-
-  function flick(d, sign) {
-    if (!running || d.grab) return;
-    d.velocity = sign * (d.hanging ? 3.4 : 15);
-    wake();
-  }
-
-  function release(d, e) {
-    const g = d.grab;
-    if (!g || (e && g.id !== e.pointerId)) return;
-    d.grab = null;
-    d.el.classList.remove('held');
-    if (d.el.hasPointerCapture(g.id)) d.el.releasePointerCapture(g.id);
-    if (e?.type !== 'pointerup' || e.timeStamp - g.time > 90) d.velocity = 0;
-    if (e?.type === 'pointerup' && !g.moved) flick(d, d.direction);
-    wake();
-  }
-
-  discs.forEach((d, i) => {
-    const el = d.el;
-    const label = d.hanging ? 'Swing the ' + (i ? 'right' : 'left') + ' record'
-      : 'Scratch deck ' + (i === 2 ? 'A' : 'B');
-    el.setAttribute('aria-label', label);
-    el.setAttribute('role', 'button');
-    el.title = label + ' · Drag, tap or use the arrow keys';
-    el.addEventListener('keydown', e => {
-      if (!running || !['Enter', ' ', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
-      e.preventDefault();
-      flick(d, e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : d.direction);
-    });
-    el.addEventListener('click', e => { if (!e.detail) flick(d, d.direction); });
+  // One pointer helper for everything that can be held. move() gets the pointer's own speed in px/s.
+  function holdable(el, { down, move, up, can = () => true }) {
+    let held = null;
     el.addEventListener('pointerdown', e => {
-      if (!running || e.button !== 0 || d.grab) return;
-      const box = el.getBoundingClientRect();
-      const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
-      d.grab = { id: e.pointerId, cx, cy, startX: e.clientX, startY: e.clientY,
-        angle: d.angle, time: e.timeStamp, polar: Math.atan2(e.clientY - cy, e.clientX - cx) };
-      d.velocity = 0;
+      if (!running || held || e.button !== 0 || !can(e)) return;
+      held = { id: e.pointerId, x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY,
+        time: e.timeStamp, vx: 0, vy: 0, moved: false };
       el.setPointerCapture(e.pointerId);
       el.classList.add('held');
+      down(held);
+      wake();
     });
     el.addEventListener('pointermove', e => {
-      const g = d.grab;
-      if (!g || g.id !== e.pointerId) return;
-      const dx = e.clientX - g.startX, dy = e.clientY - g.startY;
-      if (!g.moved && Math.hypot(dx, dy) < 3) return;
-      g.moved = true;
-      const prev = d.angle;
-      if (d.hanging) {
-        const angle = Math.asin(clamp(Math.sin(g.angle) - dx / d.length, -.76, .76));
-        d.angle = d.direction * Math.min(angle * d.direction, d.edge);
-      } else {
-        const polar = Math.atan2(e.clientY - g.cy, e.clientX - g.cx);
-        const step = polar - g.polar;
-        if (Math.hypot(e.clientX - g.cx, e.clientY - g.cy) > 7)
-          d.angle += Math.atan2(Math.sin(step), Math.cos(step));
-        g.polar = polar;
-      }
-      const limit = d.hanging ? 3.5 : 20;
-      d.velocity = clamp((d.angle - prev) * 1000 / Math.max(8, e.timeStamp - g.time), -limit, limit);
-      g.time = e.timeStamp;
-      paint(d);
+      if (!held || held.id !== e.pointerId) return;
+      if (!held.moved && Math.hypot(e.clientX - held.startX, e.clientY - held.startY) < 3) return;
+      held.moved = true;
+      const dt = Math.max(4, e.timeStamp - held.time) / 1000, mix = Math.min(1, dt * 28);
+      held.dx = e.clientX - held.x; held.dy = e.clientY - held.y; held.dt = dt;
+      held.vx += (held.dx / dt - held.vx) * mix;
+      held.vy += (held.dy / dt - held.vy) * mix;
+      held.x = e.clientX; held.y = e.clientY; held.time = e.timeStamp;
+      move(held);
+      wake();
     });
-    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'])
-      el.addEventListener(event, e => release(d, e));
-  });
+    const release = e => {
+      if (!held || (e && held.id !== e.pointerId)) return;
+      const h = held;
+      held = null;
+      el.classList.remove('held');
+      if (el.hasPointerCapture(h.id)) el.releasePointerCapture(h.id);
+      if (!e || e.type !== 'pointerup' || e.timeStamp - h.time > 90) h.vx = h.vy = 0;
+      up(h, e?.type === 'pointerup' && !h.moved);
+      wake();
+    };
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(type, release);
+    return { release: () => release(), get held() { return held; } };
+  }
 
-  intro.addEventListener('pointermove', e => {
-    if (!running) return;
-    const box = intro.getBoundingClientRect();
-    breeze = { x: e.clientX - box.left, y: e.clientY - box.top };
-  }, { passive: true });
-  intro.addEventListener('pointerleave', () => { breeze = null; });
-  const observer = new IntersectionObserver(entries => {
+  // ---------------------------------------------------------------- the air: a fluid, solved on the graphics card
+  // Lit smoke behind the headline. The letters are solid to it, so it curls around them. The pointer, the records
+  // and the bulbs stir it, and it carries the snow and rocks the wire in return. No WebGL 2, no smoke: the rest works.
+  const air = (() => {
+    const still = { ok: false, at: (x, y, out) => { out[0] = out[1] = 0; return out; }, size() {}, walls() {}, push() {}, step() {}, clear() {} };
+    const el = document.createElement('canvas');
+    el.className = 'air';
+    el.setAttribute('aria-hidden', 'true');
+    const gl = el.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false });
+    if (!gl || !(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'))) return still;
+    intro.prepend(el);
+
+    const MOST = 12, COLS = 48, ROWS = 28, TOP = 1500;
+    const VERTEX = `#version 300 es
+      out vec2 uv;
+      void main() { uv = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(uv * 2. - 1., 0, 1); }`;
+    const HEAD = `#version 300 es
+      precision highp float; precision highp sampler2D;
+      in vec2 uv; out vec4 o; uniform vec2 px, box; uniform float dt; uniform sampler2D a, b, c;
+      #define L (uv - vec2(px.x, 0))
+      #define R (uv + vec2(px.x, 0))
+      #define T (uv - vec2(0, px.y))
+      #define B (uv + vec2(0, px.y))
+      `;
+    const SHADERS = {
+      // Everything rides the flow: look back along it and take what was there. a = flow, b = what is carried.
+      carry: 'uniform float fade; void main() { o = texture(b, uv - dt * texture(a, uv).xy / box) * exp(-dt * fade); }',
+      // Strokes: a soft line from p.xy to p.zw, with v as its push or its colour.
+      stroke: `uniform vec4 p[${MOST}], v[${MOST}]; uniform int n; void main() { vec4 s = texture(a, uv); vec2 at = uv * box;
+        for (int i = 0; i < n; i++) { vec2 d = p[i].zw - p[i].xy, q = at - p[i].xy;
+          q -= d * clamp(dot(q, d) / max(dot(d, d), .001), 0., 1.); s.rgb += v[i].rgb * exp(-dot(q, q) / (v[i].w * v[i].w)); } o = s; }`,
+      curl: 'void main() { o = vec4(.5 * (texture(a, R).y - texture(a, L).y - texture(a, B).x + texture(a, T).x)); }',
+      // Whirls are kept alive (a grid of this size would smear them out), and the smoke is warm, so it rises.
+      whirl: `void main() { float w = texture(b, uv).x;
+        vec2 g = vec2(abs(texture(b, R).x) - abs(texture(b, L).x), abs(texture(b, B).x) - abs(texture(b, T).x));
+        g /= length(g) + .01; vec2 f = vec2(g.y, -g.x) * w * 11.; f.y -= dot(texture(c, uv).rgb, vec3(.33)) * 95.;
+        o = vec4(clamp(texture(a, uv).xy + f * dt, -${TOP}., ${TOP}.), 0, 1); }`,
+      split: 'void main() { o = vec4(.5 * (texture(a, R).x - texture(a, L).x + texture(a, B).y - texture(a, T).y)); }',
+      press: 'void main() { o = vec4((texture(a, L).x + texture(a, R).x + texture(a, T).x + texture(a, B).x - texture(b, uv).x) * .25); }',
+      // Take the pressure out so nothing piles up. c holds the letters: no flow through those.
+      free: `void main() { vec2 v = texture(a, uv).xy - .5 * vec2(texture(b, R).x - texture(b, L).x, texture(b, B).x - texture(b, T).x);
+        o = vec4(v * (1. - texture(c, uv).a), 0, 1); }`,
+      copy: 'uniform float fade; void main() { o = texture(a, uv) * fade; }',
+      // A small picture of the flow for the snow and the wire, with the slow speeds kept fine.
+      tell: `void main() { vec2 v = texture(a, uv).xy / ${TOP}.; o = vec4(sign(v) * sqrt(min(abs(v), 1.)) * .5 + .5, 0, 1); }`,
+      show: `void main() { vec2 q = vec2(uv.x, 1. - uv.y), e = px * 1.5; vec3 k = texture(a, q).rgb;
+        float x = dot(texture(a, q + vec2(e.x, 0)).rgb - texture(a, q - vec2(e.x, 0)).rgb, vec3(1)), y = dot(texture(a, q + vec2(0, e.y)).rgb - texture(a, q - vec2(0, e.y)).rgb, vec3(1));
+        vec3 m = normalize(vec3(-x, -y, .32)); k *= .74 + .5 * clamp(dot(m, normalize(vec3(-.4, -.7, .6))), 0., 1.);
+        k = 1. - exp(-k * 1.25); k += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) / 255.;
+        k = max(k, 0.) * .72; o = vec4(k, max(k.r, max(k.g, k.b)) * .45); }` // little alpha: light adds to the page behind it
+    };
+    let programs = null, flow, smoke, press, scratch, curl, small, wall, pack, waiting = null, w = 0, h = 0, cell = 0, big = 0, due = 0, lost = false;
+    let glyphs = null;
+    const seen = new Uint8Array(COLS * ROWS * 4), field = new Float32Array(COLS * ROWS * 2), queue = [];
+
+    function build() {
+      const shader = (type, text) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, text);
+        gl.compileShader(s);
+        return s;
+      };
+      const vertex = shader(gl.VERTEX_SHADER, VERTEX), made = {};
+      for (const [name, text] of Object.entries(SHADERS)) {
+        const p = gl.createProgram();
+        gl.attachShader(p, vertex);
+        gl.attachShader(p, shader(gl.FRAGMENT_SHADER, HEAD + text));
+        gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.warn('air:', name, gl.getProgramInfoLog(p)); return false; }
+        const at = {};
+        for (let i = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) - 1; i >= 0; i--) {
+          const id = gl.getActiveUniform(p, i).name.replace('[0]', '');
+          at[id] = gl.getUniformLocation(p, id);
+        }
+        gl.useProgram(p);
+        ['a', 'b', 'c'].forEach((id, i) => gl.uniform1i(at[id] ?? null, i));
+        made[name] = { p, at };
+      }
+      gl.bindVertexArray(gl.createVertexArray());
+      programs = made;
+      return true;
+    }
+    function sheet(tw, th, inner, format, type, filter) {
+      const tex = gl.createTexture(), fbo = gl.createFramebuffer();
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]])
+        gl.texParameteri(gl.TEXTURE_2D, k, v);
+      gl.texImage2D(gl.TEXTURE_2D, 0, inner, tw, th, 0, format, type, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      gl.viewport(0, 0, tw, th);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      return { tex, fbo, w: tw, h: th };
+    }
+    const half = (tw, th) => sheet(tw, th, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
+    const twin = (tw, th) => { const t = { on: half(tw, th), off: half(tw, th), swap() { [t.on, t.off] = [t.off, t.on]; } }; return t; };
+    const drop = s => { if (s?.swap) { drop(s.on); drop(s.off); } else if (s) { gl.deleteTexture(s.tex); gl.deleteFramebuffer(s.fbo); } };
+
+    function run(name, to, inputs, set) {
+      const { p, at } = programs[name];
+      gl.useProgram(p);
+      inputs.forEach((s, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, s.tex); });
+      gl.uniform2f(at.px ?? null, 1 / inputs[0].w, 1 / inputs[0].h);
+      gl.uniform2f(at.box ?? null, w, h);
+      set?.(at);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, to ? to.fbo : null);
+      gl.viewport(0, 0, to ? to.w : el.width, to ? to.h : el.height);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    function paint(target, key) {
+      const p = new Float32Array(MOST * 4), v = new Float32Array(MOST * 4);
+      const some = queue.filter(s => s[key]).slice(0, MOST);
+      if (!some.length) return;
+      some.forEach((s, i) => { p.set([s.x0, s.y0, s.x1, s.y1], i * 4); v.set([...s[key], s.r], i * 4); });
+      run('stroke', target.off, [target.on], at => { gl.uniform4fv(at.p, p); gl.uniform4fv(at.v, v); gl.uniform1i(at.n, some.length); });
+      target.swap();
+    }
+    function listen() {
+      if (waiting) {
+        const state = gl.clientWaitSync(waiting, 0, 0);
+        if (state === gl.TIMEOUT_EXPIRED) return;
+        if (state !== gl.WAIT_FAILED) {
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, seen);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        }
+        gl.deleteSync(waiting);
+        waiting = null;
+        for (let i = 0; i < COLS * ROWS; i++) for (let k = 0; k < 2; k++) {
+          const s = seen[i * 4 + k] / 127.5 - 1;
+          field[i * 2 + k] = Math.abs(s) < .012 ? 0 : s * Math.abs(s) * TOP;
+        }
+      }
+      run('tell', small, [flow.on]);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, seen.length, gl.STREAM_READ); // a fresh one, so nothing waits for the last
+      gl.readPixels(0, 0, COLS, ROWS, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      waiting = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+    }
+    function raise() {
+      // The letters, drawn at the size of the flow's own grid.
+      if (!wall || !glyphs) return;
+      const c = document.createElement('canvas'), g = c.getContext('2d');
+      c.width = wall.w; c.height = wall.h;
+      g.scale(c.width / w, c.height / h);
+      g.font = glyphs.font;
+      for (const t of glyphs.list) g.fillText(t.text, t.x, t.y);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, wall.tex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    }
+    el.addEventListener('webglcontextlost', e => { e.preventDefault(); lost = true; waiting = null; field.fill(0); });
+    el.addEventListener('webglcontextrestored', () => { lost = !build(); if (!lost && w) { const was = [w, h]; w = 0; api.size(...was); raise(); } });
+    if (!build()) { el.remove(); return still; }
+
+    const api = {
+      ok: true,
+      size(nw, nh) {
+        if (lost || (nw === w && nh === h)) return;
+        w = nw; h = nh;
+        for (const s of [flow, smoke, press, scratch, curl, small, wall]) drop(s);
+        if (waiting) { gl.deleteSync(waiting); waiting = null; }
+        const touch = matchMedia('(pointer: coarse)').matches;
+        cell = Math.max(w / (touch ? 120 : 256), h / (touch ? 200 : 150), 3);
+        const cols = Math.ceil(w / cell), rows = Math.ceil(h / cell);
+        big = touch ? 2 : 3;
+        flow = twin(cols, rows); press = twin(cols, rows); scratch = half(cols, rows); curl = half(cols, rows);
+        smoke = twin(cols * big, rows * big);
+        small = sheet(COLS, ROWS, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
+        wall = sheet(cols, rows, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+        pack ??= gl.createBuffer();
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, seen.length, gl.STREAM_READ);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        el.width = cols * big; el.height = rows * big;
+        field.fill(0);
+      },
+      walls(list, font) { glyphs = { list, font }; if (!lost) raise(); },
+      // A stroke through the air: from, to, how wide, how hard (px/s) and in what colour (either may be left out).
+      push(x0, y0, x1, y1, r, force, colour) { if (!lost && w && queue.length < 40) queue.push({ x0, y0, x1, y1, r, force, colour }); },
+      at(x, y, out) {
+        const i = clamp(Math.floor(x / w * COLS), 0, COLS - 1), j = clamp(Math.floor(y / h * ROWS), 0, ROWS - 1), k = (j * COLS + i) * 2;
+        out[0] = field[k] || 0; out[1] = field[k + 1] || 0;
+        return out;
+      },
+      step(time) {
+        // Sixty steps a second are plenty, whatever the screen runs at.
+        if (lost || !w || (due += time) < .0145) return;
+        const dt = Math.min(due, .033);
+        due = 0;
+        gl.disable(gl.BLEND);
+        const tick = at => gl.uniform1f(at.dt ?? null, dt), fade = f => at => { tick(at); gl.uniform1f(at.fade, f); };
+        paint(flow, 'force');
+        paint(smoke, 'colour');
+        queue.splice(0, MOST);
+        run('curl', curl, [flow.on]);
+        run('whirl', flow.off, [flow.on, curl, smoke.on], tick); flow.swap();
+        run('split', scratch, [flow.on]);
+        run('copy', press.off, [press.on], at => gl.uniform1f(at.fade, .8)); press.swap();
+        for (let i = 0; i < 18; i++) { run('press', press.off, [press.on, scratch]); press.swap(); }
+        run('free', flow.off, [flow.on, press.on, wall]); flow.swap();
+        run('carry', flow.off, [flow.on, flow.on], fade(.55)); flow.swap();
+        run('carry', smoke.off, [flow.on, smoke.on], fade(.5)); smoke.swap();
+        run('show', null, [smoke.on]);
+        listen();
+      },
+      clear() {
+        queue.length = 0;
+        field.fill(0);
+        if (lost || !w) return;
+        gl.clearColor(0, 0, 0, 0);
+        for (const s of [flow.on, flow.off, press.on, press.off, smoke.on, smoke.off, null]) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, s && s.fbo);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+        }
+      }
+    };
+    return api;
+  })();
+
+  // ---------------------------------------------------------------- the intro: wire, bulbs, records and snow
+  const sky = (() => {
+    const back = layer('snow', intro, true); // the flakes, and the wire over them: one layer, as every layer costs the browser
+    const front = layer('snowcap', intro, false);
+    let width = 0, height = 0, clock = 0, wind = 0, pointer = null;
+    const breeze = [0, 0];
+    const GLOW = ['#ff4167', '#ffb22e', '#19f5bc', '#7da6ff', '#c18aff'].map(c => [1, 3, 5].map(i => (parseInt(c.slice(i, i + 2), 16) / 255) ** 1.6));
+    const tint = (colour, k) => colour.map(v => v * k);
+    // What stirs the smoke: the records as they move, and two slow draughts so it is never quite still.
+    function stir(dt) {
+      if (!air.ok) return;
+      records.forEach((r, i) => {
+        if (r.state === 'gone') { r.wasX = undefined; return; }
+        const hung = r.state === 'hang', long = r.length + r.ext;
+        const x = hung ? r.homeX - Math.sin(r.angle) * long : r.x, y = hung ? Math.cos(r.angle) * long : r.y;
+        if (r.wasX !== undefined) {
+          const vx = clamp((x - r.wasX) / dt, -1100, 1100), vy = clamp((y - r.wasY) / dt, -1100, 1100), speed = Math.hypot(vx, vy);
+          if (speed > 14) air.push(r.wasX, r.wasY, x, y, r.radius * .8, [vx * .22, vy * .22, 0], tint(GLOW[i ? 2 : 0], Math.min(1.7, .25 + speed / 420) * dt * 2.6));
+        }
+        r.wasX = x; r.wasY = y;
+      });
+      for (let i = 0; i < 2; i++) {
+        const t = clock * (i ? .31 : .37) + i * 2.4, x = width * (i ? .8 : .2) + Math.sin(t) * width * .15, y = height * (.7 + .16 * Math.sin(t * 1.7));
+        air.push(x, y, x, y, Math.min(width, height) * .1, [Math.cos(t * 1.3) * 190 * dt * 5, -120 * dt * 5, 0], tint(GLOW[Math.floor(clock / 7 + i * 2) % 5], dt * .42));
+      }
+      for (const n of nodes) { air.at(n.x, n.y + 10, breeze); n.ax = breeze[0] * 3.4; n.ay = breeze[1] * 2.2; }
+    }
+
+    // The wire: a chain of points held up every SPAN pixels, with a bulb on every second point.
+    const SPAN = 428, LINKS = 16, STEP = 1 / 120;
+    const COLOURS = ['#ff4167', '#ffb22e', '#19f5bc', '#7da6ff', '#ff486e', '#ffbf46', '#2effc8', '#c18aff'];
+    let nodes = [], bulbs = [], sprites = [], small = 1, link = 0;
+
+    function drawBulb(colour) {
+      const c = document.createElement('canvas'), s = front.scale || 1, size = 68;
+      c.width = c.height = size * s;
+      const g = c.getContext('2d');
+      g.scale(s, s);
+      g.translate(size / 2, size / 2 - 14);
+      const halo = g.createRadialGradient(0, 14, 0, 0, 14, 31);
+      halo.addColorStop(0, colour + 'b3');
+      halo.addColorStop(.36, colour + '3d');
+      halo.addColorStop(1, colour + '00');
+      g.fillStyle = halo;
+      g.fillRect(-34, -20, 68, 68);
+      return c;
+    }
+    const GLASS = new Path2D('M-4 7h8v2c5 11-4 16-4 16s-9-5-4-16Z');
+
+    function hangWire() {
+      small = window.innerWidth <= 850 ? .78 : 1;
+      const spans = Math.ceil(width / 2 / SPAN) * 2, start = width / 2 - spans / 2 * SPAN;
+      const sag = 48.5 * small;
+      link = (SPAN + 8 * sag * sag / (3 * SPAN)) / LINKS;
+      nodes = []; bulbs = [];
+      for (let i = 0; i <= spans * LINKS; i++) {
+        const t = (i % LINKS) / LINKS, x = start + i * SPAN / LINKS, y = 4 * sag * t * (1 - t);
+        nodes.push({ x, y, px: x, py: y, fixed: i % LINKS === 0 });
+        if (i % 2) bulbs.push({ node: i, colour: ((i % LINKS) - 1) / 2, angle: 0, spin: 0, heat: 0, on: true, vx: 0 });
+      }
+      sprites = COLOURS.map(drawBulb);
+      for (let i = 0; i < 160; i++) wireStep(0);
+      for (const n of nodes) { n.px = n.x; n.py = n.y; }
+      for (const b of bulbs) { b.vx = 0; b.angle = b.spin = b.heat = 0; }
+    }
+
+    function wireStep(gust) {
+      for (const n of nodes) {
+        if (n.fixed) continue;
+        const vx = (n.x - n.px) * .991, vy = (n.y - n.py) * .991;
+        n.px = n.x; n.py = n.y;
+        n.x += vx + (gust + (n.ax || 0)) * STEP * STEP;
+        n.y += vy + (1100 + (n.ay || 0)) * STEP * STEP;
+      }
+      for (let pass = 0; pass < 9; pass++) for (let i = 1; i < nodes.length; i++) {
+        const a = nodes[i - 1], b = nodes[i], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
+        const pull = (d - link) / d * (a.fixed || b.fixed ? 1 : .5);
+        if (!a.fixed) { a.x += dx * pull; a.y += dy * pull; }
+        if (!b.fixed) { b.x -= dx * pull; b.y -= dy * pull; }
+      }
+      // Each bulb hangs from its point, so a tug on the wire reaches it late, as it should.
+      for (const b of bulbs) {
+        const n = nodes[b.node], l = nodes[b.node - 1], r = nodes[b.node + 1];
+        const vx = (n.x - n.px) / STEP, rest = Math.atan2(r.y - l.y, r.x - l.x) * .5;
+        b.spin += (-150 * Math.sin(b.angle - rest) - 2.6 * b.spin) * STEP + (vx - b.vx) * .045;
+        b.vx = vx;
+        b.spin = clamp(b.spin, -26, 26);
+        b.angle += b.spin * STEP;
+        b.heat = Math.max(0, b.heat - STEP * .9);
+        const speed = Math.hypot(vx, (n.y - n.py) / STEP);
+        if (speed > 60) b.heat = Math.min(1, b.heat + speed * STEP * .012);
+      }
+    }
+
+    function strum(x, y, vx, vy) {
+      const speed = Math.hypot(vx, vy);
+      if (speed < 30) return;
+      const kick = clamp(speed, 0, 1500) / speed * STEP * .34;
+      for (const n of nodes) {
+        if (n.fixed) continue;
+        const force = 1 - Math.hypot(n.x - x, n.y + 8 - y) / 44;
+        if (force > 0) { n.px -= vx * kick * force; n.py -= vy * kick * force; }
+      }
+    }
+
+    function drawWire(now) {
+      const g = back.ctx;
+      g.globalAlpha = 1;
+      g.beginPath();
+      nodes.forEach((n, i) => i ? g.lineTo(n.x, n.y) : g.moveTo(n.x, n.y));
+      g.strokeStyle = '#638684';
+      g.lineWidth = 2;
+      g.stroke();
+      for (const b of bulbs) {
+        const n = nodes[b.node];
+        const flicker = b.blink > now ? (Math.sin(now * .09) > 0 ? 1 : .1) : b.on ? 1 : 0;
+        g.save();
+        g.translate(n.x, n.y);
+        g.rotate(b.angle);
+        g.scale(1, small);
+        if (flicker) {
+          const size = 68 * (1 + b.heat * .5);
+          g.globalAlpha = flicker * Math.min(1, .86 + b.heat);
+          g.drawImage(sprites[b.colour], -size / 2, 14 - size / 2, size, size);
+          if (b.heat > .15) { g.globalAlpha = b.heat * .8; g.drawImage(sprites[b.colour], -34, -20, 68, 68); }
+        }
+        g.globalAlpha = 1;
+        g.fillStyle = '#24383a';
+        g.strokeStyle = '#678283';
+        g.lineWidth = 1;
+        g.fillRect(-3, -1, 6, 8);
+        g.strokeRect(-3, -1, 6, 8);
+        g.fillStyle = flicker > .5 ? COLOURS[b.colour] : '#2b3640';
+        g.fill(GLASS);
+        g.fillStyle = flicker > .5 ? '#fffbdd' : '#5d6b75';
+        g.beginPath();
+        g.ellipse(-1, 14, 1.8, 5.5, 0, 0, TAU);
+        g.fill();
+        g.restore();
+      }
+    }
+
+    // Ledges: the real top edge of every letter, read back from the headline as the browser set it.
+    const BIN = 2;
+    let ledges = [], reach = null;
+    function ledge(x0, count, bottom, depth) {
+      return { x0, count, bottom, depth, top: new Float32Array(count).fill(Infinity),
+        cap: new Float32Array(count), snow: new Float32Array(count), dirty: true };
+    }
+    function finish(l) {
+      // Snow rounds off towards an edge and slips off anything steep.
+      let run = 0;
+      const edge = new Float32Array(l.count);
+      const joined = (a, b) => l.top[a] < Infinity && l.top[b] < Infinity && Math.abs(l.top[a] - l.top[b]) < 5;
+      for (let i = 0; i < l.count; i++) { run = i && joined(i, i - 1) ? run + BIN : 0; edge[i] = run; }
+      run = 0;
+      for (let i = l.count - 1; i >= 0; i--) {
+        run = i < l.count - 1 && joined(i, i + 1) ? run + BIN : 0;
+        const slope = Math.abs((l.top[Math.min(l.count - 1, i + 2)] || 0) - (l.top[Math.max(0, i - 2)] || 0)) / (4 * BIN);
+        const flat = Number.isFinite(slope) ? clamp(1.25 - slope, 0, 1) : .6;
+        l.cap[i] = l.top[i] < Infinity ? Math.min(l.depth, .8 + Math.sqrt(Math.min(edge[i], run)) * 1.7) * flat : 0;
+        l.snow[i] = l.cap[i] * (.4 + .22 * Math.sin(i * .045) + .1 * Math.sin(i * .21));
+      }
+      ledges.push(l);
+    }
+    function readLedges() {
+      ledges = [];
+      const box = intro.getBoundingClientRect(), style = getComputedStyle(title), size = parseFloat(style.fontSize);
+      const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      const font = style.fontStyle + ' ' + style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
+      pen.font = font;
+      const rise = pen.measureText('x').fontBoundingBoxAscent || size * .905;
+      const glyphs = [];
+      const rows = new Map(), range = document.createRange();
+      const walk = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) for (let i = 0; i < walk.currentNode.length; i++) {
+        const text = walk.currentNode.data[i];
+        if (!text.trim()) continue;
+        range.setStart(walk.currentNode, i);
+        range.setEnd(walk.currentNode, i + 1);
+        const r = range.getBoundingClientRect();
+        if (!r.width) continue;
+        const key = Math.round(r.top);
+        if (!rows.has(key)) rows.set(key, []);
+        rows.get(key).push({ text, x: r.left - box.left, y: r.top - box.top });
+        glyphs.push({ text, x: r.left - box.left, y: r.top - box.top + rise });
+      }
+      for (const row of rows.values()) {
+        const x0 = Math.floor(row[0].x) - 4, w = Math.ceil(row.at(-1).x + size - x0), h = Math.ceil(size * 1.3);
+        pen.canvas.width = w; pen.canvas.height = h;
+        pen.font = font;
+        for (const c of row) pen.fillText(c.text, c.x - x0, rise);
+        const data = pen.getImageData(0, 0, w, h).data;
+        const l = ledge(x0, Math.floor(w / BIN), row[0].y + rise, clamp(size * (size < 60 ? .07 : .095), 2.2, 12));
+        for (let i = 0; i < l.count; i++) for (let y = 0; y < h; y++)
+          if (data[(y * w + i * BIN) * 4 + 3] > 120) { l.top[i] = row[0].y + y; break; }
+        finish(l);
+      }
+      air.walls(glyphs, font);
+      const action = one(intro, '.mystery-action')?.getBoundingClientRect();
+      if (action) {
+        const l = ledge(action.left - box.left + 5, Math.floor((action.width - 10) / BIN), action.bottom - box.top, 5);
+        l.top.fill(action.top - box.top + 1);
+        finish(l);
+      }
+      reach = { top: Math.min(...ledges.map(l => l.bottom)) - size * 1.25, left: Math.min(...ledges.map(l => l.x0)),
+        right: Math.max(...ledges.map(l => l.x0 + l.count * BIN)) };
+    }
+
+    // Flakes drift behind the words. Powder falls in front of them, lands on a ledge or is knocked off one.
+    let flakes = [], powder = [], due = 0;
+    const FULL = 420;
+    function puff(x, y, vx, vy, size = rand(.8, 2)) {
+      if (powder.length < FULL) powder.push({ x, y, vx, vy, r: size, on: -1, life: rand(1.6, 3.2), loose: .12 });
+    }
+    function knock(l, i, share, vx, vy) {
+      const gone = l.snow[i] * share;
+      if (gone < .12) return;
+      l.snow[i] -= gone;
+      if (Math.random() < gone * .5)
+        puff(l.x0 + i * BIN, l.top[i] - l.snow[i], vx * rand(.5, 1) + rand(-45, 45), vy * rand(.5, 1) - rand(10, 90));
+    }
+    function brush(x, y, vx, vy, radius, force) {
+      for (const l of ledges) {
+        const from = Math.max(0, Math.floor((x - radius - l.x0) / BIN)), to = Math.min(l.count, (x + radius - l.x0) / BIN);
+        for (let i = from; i < to; i++) {
+          const f = 1 - Math.hypot(l.x0 + i * BIN - x, l.top[i] - y) / radius;
+          if (f > 0) knock(l, i, Math.min(1, f * force), vx, vy);
+        }
+      }
+    }
+    function burst(x, y) {
+      for (let i = 0; i < 8; i++) {
+        const a = i / 8 * TAU, cx = Math.cos(a), cy = Math.sin(a);
+        air.push(x + cx * 16, y + cy * 16, x + cx * 40, y + cy * 40, 24, [cx * 560, cy * 560, 0], tint(GLOW[(i >> 1) % 5], .55));
+      }
+      for (const l of ledges) for (let i = 0; i < l.count; i++) {
+        const dx = l.x0 + i * BIN - x, dy = l.top[i] - y, d = Math.hypot(dx, dy) || 1, f = 1 - d / 190;
+        if (f > 0) knock(l, i, f * 1.3 > 1 ? 1 : f * 1.3, dx / d * 420 * f, dy / d * 260 * f - 170 * f);
+      }
+      for (const n of nodes) {
+        const dx = n.x - x, dy = n.y - y, d = Math.hypot(dx, dy) || 1, f = 1 - d / 220;
+        if (f > 0 && !n.fixed) { n.px -= dx / d * f * 2.4; n.py -= dy / d * f * 2.4; }
+      }
+    }
+    function shake(force) {
+      for (const l of ledges) for (let i = 0; i < l.count; i++)
+        if (Math.random() < force * .3) knock(l, i, rand(.2, .8), rand(-40, 40), -40 * force);
+    }
+
+    function powderStep(dt) {
+      due += dt * clamp(width / 60, 7, 24);
+      while (due > 1) {
+        due--;
+        if (reach && powder.length < FULL * .6) powder.push({ x: rand(reach.left, reach.right), y: reach.top - rand(0, 60),
+          vx: rand(-9, 9), vy: rand(38, 66), r: rand(.8, 1.9), on: Math.floor(Math.random() * ledges.length), life: 30, loose: 0, born: 0 });
+      }
+      powder = powder.filter(p => {
+        p.life -= dt;
+        p.loose -= dt;
+        if (p.born !== undefined) { p.born += dt; p.vy += (52 - p.vy) * dt * 2; p.vx += (wind * .4 - p.vx) * dt * 1.4; }
+        else { p.vy += 560 * dt; const drag = Math.exp(-dt * 1.5); p.vx *= drag; p.vy *= drag; }
+        air.at(p.x, p.y, breeze);
+        p.vx += breeze[0] * dt * 1.6; p.vy += breeze[1] * dt * 1.6;
+        p.x += p.vx * dt; p.y += p.vy * dt;
+        if (p.loose <= 0) for (let k = 0; k < ledges.length; k++) {
+          if (p.on >= 0 && p.on !== k) continue;
+          const l = ledges[k], i = Math.floor((p.x - l.x0) / BIN);
+          if (i < 0 || i >= l.count || l.top[i] === Infinity) continue;
+          const over = p.y - (l.top[i] - l.snow[i]);
+          if (over < 0 || over > 16) continue;
+          if (p.vy < 0) continue;
+          for (let j = Math.max(0, i - 4); j <= Math.min(l.count - 1, i + 4); j++)
+            l.snow[j] = Math.min(l.cap[j], l.snow[j] + p.r * .34 * (1 - Math.abs(j - i) / 5));
+          return false;
+        }
+        return p.life > 0 && p.y < height + 6;
+      });
+    }
+
+    function drawFront() {
+      const g = front.ctx;
+      g.clearRect(0, 0, front.w, front.h);
+      for (const l of ledges) {
+        let i = 0;
+        while (i < l.count) {
+          while (i < l.count && l.snow[i] < .25) i++;
+          const from = i;
+          while (i < l.count && l.snow[i] >= .25 && (i === from || Math.abs(l.top[i] - l.top[i - 1]) < 5)) i++;
+          if (i - from < 2) { if (i === from) i++; continue; }
+          const at = j => (l.snow[Math.max(from, j - 1)] + l.snow[j] * 2 + l.snow[Math.min(i - 1, j + 1)]) / 4;
+          g.beginPath();
+          g.moveTo(l.x0 + from * BIN - 1, l.top[from] + .8);
+          for (let j = from; j < i; j++) g.lineTo(l.x0 + j * BIN, l.top[j] - at(j));
+          g.lineTo(l.x0 + (i - 1) * BIN + 1, l.top[i - 1] + .8);
+          for (let j = i - 1; j >= from; j--) g.lineTo(l.x0 + j * BIN, l.top[j] + .8);
+          g.closePath();
+          g.fillStyle = '#e4f3ff';
+          g.fill();
+          // A cool shadow under the drift keeps the cream letters crisp.
+          g.beginPath();
+          for (let j = from; j < i; j++) g[j === from ? 'moveTo' : 'lineTo'](l.x0 + j * BIN, l.top[j] + .9);
+          g.strokeStyle = '#5c86ad66';
+          g.lineWidth = 1;
+          g.stroke();
+        }
+      }
+      g.fillStyle = '#f2faff';
+      for (const p of powder) {
+        g.globalAlpha = p.born === undefined ? clamp(p.life, 0, .95) : clamp(p.born * .8, 0, .8);
+        g.beginPath();
+        g.arc(p.x, p.y, p.r, 0, TAU);
+        g.fill();
+      }
+      g.globalAlpha = 1;
+    }
+
+    function snowfall(dt, now) {
+      const g = back.ctx;
+      g.clearRect(0, 0, width, height);
+      for (const f of flakes) {
+        if (pointer) {
+          const dx = f.x - pointer.x, dy = f.y - pointer.y;
+          const force = Math.max(0, 1 - Math.hypot(dx, dy) / 106);
+          f.vx += (dx - dy * .4) * force * dt * 12;
+          f.vy += (dy + dx * .4) * force * dt * 12;
+        }
+        const drag = Math.exp(-dt * 3);
+        air.at(f.x, f.y, breeze);
+        f.vx = f.vx * drag + wind * dt * 2 + breeze[0] * (1 - drag) * .9;
+        f.vy = f.vy * drag + breeze[1] * (1 - drag) * .9;
+        f.x += (Math.sin(now * .0008 + f.phase) * 13 + f.vx) * dt;
+        f.y += (8 + f.r * 11 + f.vy) * dt;
+        if (f.y > height + 4) { f.y = -3; f.x = Math.random() * width; }
+        if (f.x < -4) f.x = width + 3;
+        if (f.x > width + 4) f.x = -3;
+        const side = Math.abs(f.x / width - .5) * 2; // fainter behind the words
+        g.globalAlpha = (.25 + f.r * .21) * (.8 + .2 * Math.cos(now * .002 + f.phase)) * (side < .4 ? .16 : .16 + .84 * Math.min(1, (side - .4) / .54));
+        g.fillStyle = f.r > 2 ? '#ffdfa4' : '#e3fffa';
+        g.beginPath();
+        if (f.r > 2) {
+          g.ellipse(f.x, f.y, f.r * 2, .85, 0, 0, TAU);
+          g.moveTo(f.x + .85, f.y);
+          g.ellipse(f.x, f.y, .85, f.r * 2, 0, 0, TAU);
+        } else g.arc(f.x, f.y, f.r, 0, TAU);
+        g.fill();
+      }
+    }
+
+    // The two records hang on springy string. Pull one too far and the string lets go: throw it, and it rolls
+    // over the headline and off the page. A new one comes down in its place.
+    const records = [...trim.querySelectorAll('i')].map((el, i) => ({
+      el, side: i ? -1 : 1, state: 'hang', angle: 0, spin: 0, ext: 0, extV: 0, x: 0, y: 0, vx: 0, vy: 0, turn: 0, turnV: 0, age: 0
+    }));
+    const pivot = r => ({ x: r.homeX, y: 0 });
+
+    function place(r) {
+      const s = r.el.style;
+      if (r.state === 'hang') {
+        s.transformOrigin = '50% ' + -r.drop + 'px';
+        s.rotate = r.angle + 'rad';
+        s.translate = -Math.sin(r.angle) * r.ext + 'px ' + Math.cos(r.angle) * r.ext + 'px';
+      } else {
+        s.transformOrigin = '50% 50%';
+        s.rotate = r.turn + 'rad';
+        s.translate = r.x - r.homeX + 'px ' + (r.y - r.length) + 'px';
+      }
+      r.el.classList.toggle('loose', r.state !== 'hang');
+    }
+    function rehang(r) {
+      Object.assign(r, { state: 'hang', angle: r.side * .12, spin: 0, ext: -r.length - r.radius - 20, extV: 0, age: 0 });
+      r.el.style.visibility = '';
+      place(r);
+    }
+    function snap(r) {
+      r.x = r.homeX - Math.sin(r.angle) * (r.length + r.ext);
+      r.y = Math.cos(r.angle) * (r.length + r.ext);
+      r.turn = r.angle; r.turnV = 0; r.state = 'hand';
+      for (const n of nodes) {
+        const f = 1 - Math.abs(n.x - r.homeX) / 150;
+        if (f > 0 && !n.fixed) n.py += f * 5;
+      }
+    }
+    function bounce(r, nx, ny, deep, give) {
+      r.x += nx * deep; r.y += ny * deep;
+      const vn = r.vx * nx + r.vy * ny;
+      if (vn >= 0) return 0;
+      const tx = -ny, ty = nx, hit = -vn, j = (1 + (hit < 70 ? 0 : give)) * hit;
+      r.vx += nx * j; r.vy += ny * j;
+      // Friction turns the slide into roll: a solid disc takes a third of the slip as speed, the rest as spin.
+      const slip = r.vx * tx + r.vy * ty - r.turnV * r.radius;
+      const grip = clamp(-slip / 3, -.55 * j - 6, .55 * j + 6);
+      r.vx += tx * grip; r.vy += ty * grip;
+      r.turnV -= 2 * grip / r.radius;
+      return hit;
+    }
+    function flyStep(r, dt) {
+      r.age += dt;
+      r.vy += 1750 * dt;
+      r.vx *= Math.exp(-dt * .25);
+      // Whatever it settles on, it is always a little downhill to the nearest side.
+      if (r.age > 1.4) {
+        r.way ||= Math.sign(r.vx + (r.x - width / 2) * .1) || 1;
+        r.vx += r.way * Math.min(620, r.age * 130) * dt;
+        // Caught against a tall letter: hop over it.
+        r.stuck = Math.abs(r.vx) < 90 ? r.stuck + dt : 0;
+        if (r.stuck > .35) { r.vy = -560; r.vx = r.way * 230; r.stuck = 0; }
+      }
+      r.x += r.vx * dt; r.y += r.vy * dt; r.turn += r.turnV * dt;
+      let best = null;
+      for (const l of ledges) {
+        const from = Math.max(0, Math.floor((r.x - r.radius - l.x0) / BIN)), to = Math.min(l.count, (r.x + r.radius - l.x0) / BIN);
+        for (let i = from; i < to; i++) {
+          if (l.top[i] === Infinity) continue;
+          const px = l.x0 + i * BIN, py = clamp(r.y, l.top[i], l.bottom), d = Math.hypot(r.x - px, r.y - py), deep = r.radius - d;
+          if (deep > 0 && (!best || deep > best.deep)) best = { deep, d, px, py };
+        }
+      }
+      if (best) {
+        const up = best.d < 1, hit = bounce(r, up ? 0 : (r.x - best.px) / best.d, up ? -1 : (r.y - best.py) / best.d, best.deep, .46);
+        brush(best.px, best.py, r.vx * .5, -Math.min(260, hit * .4), r.radius * .5 + Math.min(70, hit * .09), .8);
+        if (hit > 420) shake(Math.min(.5, hit / 3200));
+      }
+      if (r.y > height - r.radius) bounce(r, 0, -1, r.y - height + r.radius, .5);
+      if (r.x < -r.radius * 1.4 || r.x > width + r.radius * 1.4 || r.age > 12) {
+        r.state = 'gone'; r.age = 0;
+        r.el.style.visibility = 'hidden';
+      }
+    }
+    function recordStep(r, dt) {
+      if (r.state === 'gone') { if ((r.age += dt) > .8) rehang(r); return; }
+      if (r.state === 'fly') { flyStep(r, dt); return; }
+      if (r.state === 'hand') { r.turn += r.turnV * dt; return; }
+      if (!r.hold.held) {
+        r.spin += (-(5300 / (r.length + Math.max(0, r.ext))) * Math.sin(r.angle) - wind * .012) * dt;
+        r.spin *= Math.exp(-1.2 * dt);
+        r.angle += r.spin * dt;
+        const limit = r.angle * r.side > 0 ? r.edge : 1.05;
+        if (Math.abs(r.angle) > limit) { r.angle = Math.sign(r.angle) * limit; r.spin *= -.35; }
+        r.extV += (-210 * r.ext - 7 * r.extV) * dt;
+        r.ext += r.extV * dt;
+      }
+      // The string runs past the wire, so a swing takes the lights with it.
+      const knot = nodes.reduce((a, b) => Math.abs(b.x - r.homeX) < Math.abs(a.x - r.homeX) ? b : a, nodes[0]);
+      if (knot && !knot.fixed) knot.x -= r.spin * knot.y * dt * .5;
+    }
+    function hit(a, b) {
+      const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, deep = a.radius + b.radius - d;
+      if (deep <= 0) return;
+      const nx = dx / d, ny = dy / d, v = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+      a.x -= nx * deep / 2; a.y -= ny * deep / 2; b.x += nx * deep / 2; b.y += ny * deep / 2;
+      if (v < 0) { a.vx += nx * v * .9; a.vy += ny * v * .9; b.vx -= nx * v * .9; b.vy -= ny * v * .9; }
+    }
+
+    records.forEach((r, i) => {
+      const label = 'Swing the ' + (i ? 'right' : 'left') + ' record';
+      r.el.setAttribute('aria-label', label);
+      r.el.setAttribute('role', 'button');
+      r.el.title = label + ' · Drag, tap or use the arrow keys';
+      const push = sign => { if (r.state === 'hang') { r.spin += sign * 3.4; r.extV += 60; wake(); } };
+      r.el.addEventListener('keydown', e => {
+        if (!running || !['Enter', ' ', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+        e.preventDefault();
+        push(e.key === 'ArrowLeft' ? 1 : e.key === 'ArrowRight' ? -1 : r.side);
+      });
+      r.el.addEventListener('click', e => { if (!e.detail && running) push(r.side); });
+      r.hold = holdable(r.el, {
+        can: () => r.state !== 'gone',
+        down(h) {
+          const box = intro.getBoundingClientRect();
+          if (r.state === 'fly') r.state = 'hand';
+          const x = r.state === 'hand' ? r.x : r.homeX - Math.sin(r.angle) * (r.length + r.ext);
+          const y = r.state === 'hand' ? r.y : Math.cos(r.angle) * (r.length + r.ext);
+          h.offX = h.x - box.left - x; h.offY = h.y - box.top - y;
+          r.spin = r.extV = r.turnV = 0;
+        },
+        move(h) {
+          const box = intro.getBoundingClientRect(), x = h.x - box.left - h.offX, y = h.y - box.top - h.offY;
+          if (r.state === 'hang') {
+            const p = pivot(r), away = Math.hypot(x - p.x, y - p.y), was = r.angle;
+            r.angle = clamp(Math.atan2(p.x - x, Math.max(12, y)), -1.25, 1.25);
+            if (r.angle * r.side > r.edge) r.angle = r.side * r.edge;
+            const over = away - r.length;
+            r.ext = over > 0 ? over * .5 : Math.max(over * .5, -r.length * .4);
+            r.spin = clamp((r.angle - was) / h.dt, -5, 5);
+            if (over > clamp(r.length * .6, 62, 110)) snap(r);
+          }
+          if (r.state === 'hand') {
+            r.turnV = clamp(h.vx / r.radius * .35, -12, 12);
+            r.x = clamp(x, 0, width); r.y = clamp(y, r.radius, height - r.radius);
+          }
+        },
+        up(h, tap) {
+          if (r.state === 'hand') {
+            r.state = 'fly'; r.age = r.way = r.stuck = 0;
+            r.vx = clamp(h.vx * .8, -1250, 1250); r.vy = clamp(h.vy * .8, -950, 950);
+          } else if (tap) push(r.side);
+          else r.spin = clamp(r.spin, -4.5, 4.5) * (h.vx || h.vy ? 1 : 0);
+        }
+      });
+    });
+
+    intro.addEventListener('pointermove', e => {
+      if (!running) return;
+      const box = intro.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+      if (pointer && e.pointerType !== 'touch') {
+        const dt = Math.max(4, e.timeStamp - pointer.time) / 1000, vx = clamp((x - pointer.x) / dt, -2600, 2600), vy = clamp((y - pointer.y) / dt, -2600, 2600);
+        const steps = clamp(Math.ceil(Math.hypot(x - pointer.x, y - pointer.y) / 14), 1, 12), speed = Math.hypot(vx, vy);
+        for (let i = 1; i <= steps; i++) {
+          const sx = pointer.x + (x - pointer.x) * i / steps, sy = pointer.y + (y - pointer.y) * i / steps;
+          strum(sx, sy, vx / steps, vy / steps);
+          if (speed > 60) brush(sx, sy, vx * .22, vy * .22 - 30, 26, Math.min(.85, speed / 900));
+        }
+        wind += clamp(vx, -900, 900) * dt * .35;
+        if (speed > 25) air.push(pointer.x, pointer.y, x, y, clamp(18 + speed * .012, 18, 46), [clamp(vx, -1400, 1400) * .42, clamp(vy, -1400, 1400) * .42, 0],
+          tint(GLOW[Math.floor(e.timeStamp / 900) % 5], Math.min(.42, .05 + speed / 5200)));
+      }
+      pointer = { x, y, time: e.timeStamp };
+      wake();
+    }, { passive: true });
+    intro.addEventListener('pointerleave', () => { pointer = null; });
+    intro.addEventListener('pointerdown', e => {
+      if (!running || e.button !== 0 || e.target.closest('a, .vinyl-trim i')) return;
+      const box = intro.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+      const lamp = bulbs.find(b => Math.hypot(nodes[b.node].x - x, nodes[b.node].y + 14 * small - y) < 17);
+      if (lamp) { lamp.on = !lamp.on; lamp.blink = performance.now() + 420; lamp.spin += 9; lamp.heat = 1;
+        const c = parseInt(COLOURS[lamp.colour].slice(1), 16);
+        air.push(x, y, x, y + 10, 30, [0, 260, 0], [c >> 16, c >> 8 & 255, c & 255].map(v => (v / 255) ** 1.6 * 1.3)); }
+      else burst(x, y);
+      wake();
+    }, { passive: true });
+
+    let scrollAt = window.scrollY, scrollTime = 0, scrollSpeed = 0;
+    window.addEventListener('scroll', () => {
+      const now = performance.now(), dt = Math.max(8, now - scrollTime) / 1000, speed = dt > .2 ? 0 : (window.scrollY - scrollAt) / dt;
+      const jerk = clamp(speed - scrollSpeed, -2600, 2600);
+      scrollAt = window.scrollY; scrollTime = now; scrollSpeed = speed;
+      if (!running || !scene.visible || Math.abs(jerk) < 160) return;
+      // The page is the ceiling everything hangs from: when it jerks, they lag behind.
+      for (const n of nodes) if (!n.fixed) n.py -= jerk * STEP * .16;
+      for (const r of records) if (r.state === 'hang') { r.extV += jerk * .12; r.spin += jerk * .0005 * r.side; }
+      if (Math.abs(jerk) > 1500) shake(Math.abs(jerk) / 9000);
+    }, { passive: true });
+
+    let left = 0;
+    const scene = {
+      el: intro,
+      measure() {
+        width = intro.clientWidth; height = intro.clientHeight;
+        back.size(width, height); front.size(width, height); air.size(width, height);
+        flakes = Array.from({ length: clamp(Math.round(width * height / 9500), 25, 130) }, () =>
+          ({ x: Math.random() * width, y: Math.random() * height, r: rand(.7, 2.4), vx: 0, vy: 0, phase: Math.random() * TAU }));
+        powder = [];
+        for (const r of records) {
+          r.radius = r.el.offsetWidth / 2;
+          r.drop = r.el.offsetTop;
+          r.length = r.drop + r.radius;
+          r.homeX = trim.offsetLeft + r.el.offsetLeft + r.radius;
+          const gap = r.side > 0 ? r.homeX - r.radius : width - r.homeX - r.radius;
+          r.edge = Math.asin(clamp((gap - 4) / r.length, .12, .85));
+          if (r.state !== 'hang') rehang(r);
+        }
+        hangWire();
+        readLedges();
+      },
+      step(dt, now) {
+        clock += dt;
+        wind = wind * Math.exp(-dt * .9);
+        const gust = wind * 3 + Math.sin(clock * .7) * Math.sin(clock * .23) * 60;
+        left = Math.min(left + dt, .05);
+        while (left >= STEP) {
+          left -= STEP;
+          wireStep(gust);
+          for (const r of records) recordStep(r, STEP);
+          if (records.every(r => r.state === 'fly')) hit(records[0], records[1]);
+        }
+        for (const r of records) if (r.state !== 'gone') place(r);
+        stir(Math.max(dt, .001));
+        air.step(dt);
+        powderStep(dt);
+        snowfall(dt, now);
+        drawWire(now);
+        drawFront();
+        return true;
+      },
+      start() { for (const r of records) r.spin = -r.side * 1.9; },
+      stop() {
+        for (const r of records) {
+          r.hold.release();
+          Object.assign(r, { state: 'hang', angle: 0, spin: 0, ext: 0, extV: 0 });
+          r.el.style.visibility = '';
+          r.wasX = undefined;
+          place(r);
+        }
+        air.clear();
+      },
+      release() { for (const r of records) r.hold.release(); },
+      focusable: records.map(r => r.el)
+    };
+    new ResizeObserver(() => { if (running) { scene.measure(); wake(); } }).observe(intro);
+    document.fonts?.ready.then(() => { if (running && width) readLedges(); });
+    return scene;
+  })();
+  scenes.push(sky);
+
+  // ---------------------------------------------------------------- the mixer: platters drive everything else
+  const booth = (() => {
+    const mixer = one(heroArt, '.mixer');
+    const decks = [...heroArt.querySelectorAll('.deck')].map((el, i) => {
+      const deck = { record: one(el, '.record'), ring: one(el, '.record-ring'), wave: one(el, '.wave'),
+        motor: (i ? -1 : 1) * TAU / (i ? 8.5 : 7), angle: 0, spin: 0, play: i ? .7 : .44, gain: 1 };
+      deck.spin = deck.motor;
+      return deck;
+    });
+    const bars = [...heroArt.querySelectorAll('.meter i')].map(el => ({ el, at: .6, v: 0 }));
+    // Not inherited, so leaning the mixer does not restyle everything drawn on it.
+    for (const name of ['--tilt-x', '--tilt-y'])
+      try { CSS.registerProperty({ name, syntax: '<angle>', inherits: false, initialValue: '0deg' }); } catch { /* it still works without */ }
+    const orbits = [...heroArt.querySelectorAll('.orbit')];
+    const pet = one(heroArt, '.pet-cue'), petBars = [...heroArt.querySelectorAll('.pet-cue-beat i')], bob = { y: 0, v: 0 };
+    let beat = 0, pitch = 1, due = 0, round = 0;
+    const tilt = { x: 0, y: 0, vx: 0, vy: 0, toX: 0, toY: 0 };
+
+    decks.forEach((d, i) => {
+      const label = 'Scratch deck ' + (i ? 'B' : 'A'), el = d.record;
+      el.setAttribute('aria-label', label);
+      el.setAttribute('role', 'button');
+      el.title = label + ' · Drag, tap or use the arrow keys';
+      const flick = sign => { d.spin += sign * 15; wake(); };
+      el.addEventListener('keydown', e => {
+        if (!running || !['Enter', ' ', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+        e.preventDefault();
+        flick(e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : Math.sign(d.motor));
+      });
+      el.addEventListener('click', e => { if (!e.detail && running) flick(Math.sign(d.motor)); });
+      d.hold = turnable(el, d, 24, () => flick(Math.sign(d.motor)));
+    });
+
+    // Anything that turns with the hand: the angle follows the pointer around the middle.
+    function turnable(el, body, limit, tap) {
+      let cx, cy, polar;
+      return holdable(el, {
+        down(h) {
+          const box = el.getBoundingClientRect();
+          cx = box.left + box.width / 2; cy = box.top + box.height / 2;
+          polar = Math.atan2(h.y - cy, h.x - cx);
+          body.spin = 0;
+        },
+        move(h) {
+          const now = Math.atan2(h.y - cy, h.x - cx), step = near(now - polar);
+          polar = now;
+          if (Math.hypot(h.x - cx, h.y - cy) < 6) return;
+          body.angle += step;
+          body.spin += (clamp(step / h.dt, -limit, limit) - body.spin) * .5;
+          h.seen = performance.now();
+        },
+        up(h, tapped) { if (tapped) tap?.(); else if (!h.vx && !h.vy) body.spin = 0; }
+      });
+    }
+
+    // A cap on a rail: it keeps the speed it was let go with, rubs to a stop and knocks against the ends.
+    function rail(track, upright, name, start) {
+      const cap = one(track, 'i'), s = { at: start, v: 0, track };
+      track.setAttribute('role', 'slider');
+      track.setAttribute('aria-label', name);
+      track.setAttribute('aria-valuemin', '0');
+      track.setAttribute('aria-valuemax', '100');
+      if (upright) track.setAttribute('aria-orientation', 'vertical');
+      const room = () => Math.max(1, upright ? track.clientHeight - cap.offsetHeight : track.clientWidth - cap.offsetWidth);
+      s.paint = () => {
+        const px = s.at * room();
+        cap.style[upright ? 'top' : 'left'] = px + 'px';
+        const value = String(Math.round((upright ? 1 - s.at : s.at) * 100));
+        if (s.said !== value) track.setAttribute('aria-valuenow', s.said = value);
+      };
+      s.step = dt => {
+        if (s.hold.held || !s.v) return;
+        s.v *= Math.exp(-2.6 * dt);
+        s.at += s.v * dt;
+        if (s.at < 0 || s.at > 1) { s.at = clamp(s.at, 0, 1); s.v *= -.16; }
+        if (Math.abs(s.v) < .02) s.v = 0;
+        s.paint();
+      };
+      s.hold = holdable(track, {
+        down() { s.v = 0; },
+        move(h) {
+          const box = track.getBoundingClientRect(), size = upright ? box.height : box.width;
+          s.at = clamp(s.at + (upright ? h.dy : h.dx) / size, 0, 1);
+          s.v = 0;
+          s.paint();
+        },
+        up(h, tap) {
+          const box = track.getBoundingClientRect();
+          if (tap) s.v = ((upright ? (h.y - box.top) / box.height : (h.x - box.left) / box.width) - s.at) * 2.6;
+          else s.v = clamp((upright ? h.vy / box.height : h.vx / box.width), -7, 7);
+        }
+      });
+      track.addEventListener('keydown', e => {
+        const go = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key];
+        if (!running || !go) return;
+        e.preventDefault();
+        s.at = clamp(s.at + (upright ? -go : go) * .08, 0, 1);
+        s.v = 0;
+        s.paint();
+        wake();
+      });
+      return s;
+    }
+    const cross = rail(one(heroArt, '.crossfader'), false, 'Crossfader', .46);
+    const level = rail(one(heroArt, '.fader'), true, 'Level', .28);
+
+    // The Big Knob is the pitch of the whole booth: platters, meters, orbits and the koala's beat.
+    const knobEl = one(heroArt, '.knob'), knobFace = one(knobEl, 'span');
+    const knob = { angle: 0, spin: 0 };
+    const FAR = 2.35;
+    knobEl.setAttribute('role', 'slider');
+    knobEl.setAttribute('aria-label', 'The Big Knob');
+    knobEl.setAttribute('aria-valuemin', '0');
+    knobEl.setAttribute('aria-valuemax', '100');
+    knob.hold = turnable(knobEl, knob, 18);
+    knobEl.addEventListener('keydown', e => {
+      const go = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key];
+      if (!running || !go) return;
+      e.preventDefault();
+      knob.spin += go * 2.2;
+      wake();
+    });
+    function knobStep(dt) {
+      if (!knob.hold.held) {
+        knob.spin *= Math.exp(-3.4 * dt);
+        // A soft click in the middle, like the real thing.
+        if (Math.abs(knob.angle) < .22 && Math.abs(knob.spin) < 1.6) knob.spin -= (knob.angle * 60 + knob.spin * 6) * dt;
+        knob.angle += knob.spin * dt;
+      }
+      if (Math.abs(knob.angle) > FAR) { knob.angle = Math.sign(knob.angle) * FAR; knob.spin *= -.4; }
+      if (knob.drawn !== undefined && Math.abs(knob.drawn - knob.angle) < .002) return;
+      knob.drawn = knob.angle;
+      knobEl.style.rotate = knob.angle + 'rad';
+      knobFace.style.rotate = -knob.angle + 'rad';
+      knobEl.setAttribute('aria-valuenow', String(Math.round((knob.angle / FAR + 1) * 50)));
+      pitch = 2 ** (knob.angle / FAR * 1.7);
+      for (const a of heroArt.getAnimations({ subtree: true })) a.playbackRate = pitch;
+    }
+
+    heroArt.addEventListener('pointermove', e => {
+      if (!running || e.pointerType === 'touch') return;
+      const box = heroArt.getBoundingClientRect();
+      tilt.toY = ((e.clientX - box.left) / box.width - .5) * 9;
+      tilt.toX = ((e.clientY - box.top) / box.height - .5) * -7;
+      wake();
+    }, { passive: true });
+    heroArt.addEventListener('pointerleave', () => { tilt.toX = tilt.toY = 0; });
+
+    return {
+      el: heroArt,
+      measure() { cross.paint(); level.paint(); },
+      step(dt) {
+        knobStep(dt);
+        cross.step(dt);
+        level.step(dt);
+        const gains = [Math.cos(cross.at * Math.PI / 2), Math.sin(cross.at * Math.PI / 2)];
+        let loud = 0;
+        // The platters move on every frame; meters and playheads only need thirty a second.
+        const paint = (due += dt) > .031;
+        round += dt * pitch;
+        if (paint) { due = 0; orbits.forEach((o, i) => o.style.setProperty('--turn', (round * TAU / (i ? -29 : 22)).toFixed(4) + 'rad')); }
+        decks.forEach((d, i) => {
+          if (!d.hold.held) {
+            d.spin += (d.motor * pitch - d.spin) * (1 - Math.exp(-dt * 2.4));
+            d.angle += d.spin * dt;
+          } else if (performance.now() - d.hold.held.time > 50) d.spin *= Math.exp(-dt * 30);
+          const speed = d.spin / d.motor;
+          // The needle follows the platter: scratch it back and the playhead goes back.
+          d.play = (d.play + speed * dt / (i ? 9 : 7.4) + 1) % 1;
+          d.record.style.rotate = d.angle.toFixed(4) + 'rad';
+          if (paint) d.wave.style.setProperty('--play', d.play.toFixed(4));
+          const glow = .3 + .7 * Math.min(1, gains[i] * 1.25);
+          if (Math.abs(glow - d.gain) > .004) { d.gain = glow; d.wave.style.opacity = d.ring.style.opacity = glow.toFixed(3); }
+          loud += gains[i] * Math.min(3, Math.abs(speed));
+        });
+        loud *= .62 + (1 - level.at) * .52;
+        beat += dt * TAU * 1.05 * clamp(loud, 0, 4);
+        bars.forEach((b, i) => {
+          const wave = Math.max(0, Math.sin(beat + i * 1.9)) * .62 + Math.max(0, Math.sin(beat * .5 + i * .8)) * .38;
+          const to = clamp(.1 + wave * loud * .72, .06, 1.25);
+          b.v += (320 * (to - b.at) - 17 * b.v) * dt;
+          b.at = clamp(b.at + b.v * dt, .04, 1.35);
+          const tall = b.at.toFixed(2);
+          if (paint && tall !== b.said) b.el.style.transform = 'scaleY(' + (b.said = tall) + ')';
+        });
+        // The koala nods along to whatever is coming out of the mixer.
+        const kick = Math.max(0, Math.sin(beat)) ** 6 * Math.min(1.4, loud);
+        bob.v += (-210 * bob.y - 13 * bob.v - kick * 1500) * dt;
+        bob.y = clamp(bob.y + bob.v * dt, -9, 5);
+        if (paint) {
+          pet.style.translate = '0 ' + bob.y.toFixed(1) + 'px';
+          petBars.forEach((b, i) => { b.style.transform = 'scaleY(' + clamp(bars[i * 3 + 1].at, .15, 1.2).toFixed(2) + ')'; });
+        }
+        for (const k of ['X', 'Y']) {
+          const low = k.toLowerCase(), v = 'v' + low;
+          tilt[v] += (70 * (tilt['to' + k] - tilt[low]) - 9 * tilt[v]) * dt;
+          tilt[low] += tilt[v] * dt;
+          const lean = tilt[low].toFixed(2) + 'deg';
+          if (lean !== tilt['said' + k]) heroArt.style.setProperty('--tilt-' + low, tilt['said' + k] = lean);
+        }
+        return true;
+      },
+      start() {},
+      stop() {
+        this.release();
+        for (const d of decks) { d.angle = 0; d.spin = d.motor; d.record.style.rotate = ''; d.wave.style.opacity = d.ring.style.opacity = ''; d.gain = 1; }
+        for (const b of bars) { b.el.style.transform = b.said = ''; b.v = 0; }
+        Object.assign(tilt, { x: 0, y: 0, vx: 0, vy: 0, toX: 0, toY: 0, saidX: '', saidY: '' });
+        for (const o of orbits) o.style.removeProperty('--turn');
+        pet.style.translate = ''; bob.y = bob.v = 0;
+        for (const b of petBars) b.style.transform = '';
+        heroArt.style.removeProperty('--tilt-x');
+        heroArt.style.removeProperty('--tilt-y');
+      },
+      release() { for (const x of [...decks, cross, level, knob]) x.hold.release(); },
+      hidden: mixer,
+      turnable,
+      focusable: [...decks.map(d => d.record), cross.track, level.track, knobEl]
+    };
+  })();
+  scenes.push(booth);
+
+  // ---------------------------------------------------------------- the three feature drawings
+  // Two decks: two platters that pull each other into step, as coupled clocks do. The stickers line up when they lock.
+  const pair = one(document, '.two-deck-visual');
+  if (pair) {
+    const discs = [...pair.querySelectorAll('.disc')].map((el, i) => ({ el, angle: i ? 2.4 : 0, spin: 0, motor: i ? 1.5 : 1.25 }));
+    const bridge = [...pair.querySelectorAll('.bridge i')];
+    for (const d of discs) d.hold = booth.turnable(d.el, d, 22, () => { d.spin += 13; });
+    let level = 0, run = 0;
+    scenes.push({
+      el: pair, measure() {}, start() { discs[1].angle = discs[0].angle + 2.6; }, release() { for (const d of discs) d.hold.release(); },
+      stop() { this.release(); for (const d of discs) { d.el.style.rotate = ''; d.spin = 0; } for (const b of bridge) b.style.transform = ''; },
+      step(dt) {
+        const gap = near(discs[1].angle - discs[0].angle);
+        discs.forEach((d, i) => {
+          if (d.hold.held) { if (performance.now() - d.hold.held.time > 50) d.spin *= Math.exp(-dt * 30); return; }
+          d.spin += ((d.motor - d.spin) * 1.3 + Math.sin(gap) * (i ? -2.6 : 2.6)) * dt;
+          d.angle += d.spin * dt;
+        });
+        discs.forEach(d => { d.el.style.rotate = d.angle + 'rad'; });
+        level += (Math.min(1, Math.abs(gap) + Math.abs(discs[1].spin - discs[0].spin) * .12) - level) * dt * 7;
+        run += dt * (5 + level * 16);
+        bridge.forEach((b, i) => {
+          const even = .82 + .18 * Math.sin(run), rough = .28 + .72 * Math.abs(Math.sin(run * (1 + i * .37) + i * 2));
+          b.style.transform = 'scaleY(' + (even + (rough - even) * Math.min(1, level * 1.4)).toFixed(3) + ')';
+        });
+        return true;
+      }
+    });
+  }
+
+  // A chain of springs. Pull one track and the push runs down the queue.
+  const flow = one(document, '.flow-visual');
+  if (flow) {
+    const dots = [...flow.querySelectorAll('.flow-node')].map(el => ({ el, x: 0, y: 0, vx: 0, vy: 0, heat: 0 }));
+    const lines = [...flow.querySelectorAll('.flow-line')];
+    let idle = 0;
+    dots.forEach(d => {
+      d.hold = holdable(d.el, {
+        down() { d.vx = d.vy = 0; },
+        move(h) { d.x = clamp(d.x + h.dx, -70, 70); d.y = clamp(d.y + h.dy, -62, 62); },
+        up(h, tap) { d.vx = tap ? 520 : clamp(h.vx, -900, 900); d.vy = tap ? -160 : clamp(h.vy, -900, 900); }
+      });
+    });
+    scenes.push({
+      el: flow, start() { dots[0].vx = 420; idle = 0; }, release() { for (const d of dots) d.hold.release(); },
+      measure() { for (const d of dots) { d.homeX = d.el.offsetLeft + d.el.offsetWidth / 2; d.homeY = d.el.offsetTop + d.el.offsetHeight / 2; d.r = d.el.offsetWidth / 2; }
+        for (const l of lines) l.home = { x: l.offsetLeft + l.offsetWidth / 2, y: l.offsetTop + .5, w: l.offsetWidth }; },
+      stop() { this.release(); for (const d of dots) { d.x = d.y = d.vx = d.vy = d.heat = 0; d.el.style.translate = d.el.style.boxShadow = ''; } for (const l of lines) l.style.transform = ''; },
+      step(dt) {
+        for (let n = 0; n < 2; n++) {
+          const h = dt / 2, push = dots.map((d, i) => {
+            let fx = -26 * d.x - 3.2 * d.vx, fy = -26 * d.y - 3.2 * d.vy;
+            for (const o of [dots[i - 1], dots[i + 1]]) if (o) { fx += 150 * (o.x - d.x); fy += 150 * (o.y - d.y); }
+            return [fx, fy];
+          });
+          dots.forEach((d, i) => {
+            if (d.hold.held) return;
+            d.vx += push[i][0] * h; d.vy += push[i][1] * h;
+            d.x = clamp(d.x + d.vx * h, -80, 80); d.y = clamp(d.y + d.vy * h, -70, 70);
+          });
+        }
+        let busy = false;
+        for (const d of dots) {
+          const speed = Math.hypot(d.vx, d.vy);
+          d.heat += (Math.min(1, speed / 190) - d.heat) * dt * 9;
+          if (speed > 1.5 || Math.abs(d.x) + Math.abs(d.y) > .4 || d.hold.held) busy = true;
+          d.el.style.translate = d.x.toFixed(2) + 'px ' + d.y.toFixed(2) + 'px';
+          if (!d.el.classList.contains('active')) d.el.style.boxShadow = '0 0 0 ' + (d.heat * 9).toFixed(1) + 'px #ffda7824';
+        }
+        lines.forEach((l, i) => {
+          const a = dots[i], b = dots[i + 1], dx = b.homeX + b.x - a.homeX - a.x, dy = b.homeY + b.y - a.homeY - a.y;
+          const room = Math.max(4, Math.hypot(dx, dy) - a.r - b.r - 16);
+          l.style.transform = 'translate(' + ((a.homeX + a.x + b.homeX + b.x) / 2 - l.home.x).toFixed(2) + 'px,' + ((a.homeY + a.y + b.homeY + b.y) / 2 - l.home.y).toFixed(2)
+            + 'px) rotate(' + Math.atan2(dy, dx).toFixed(4) + 'rad) scaleX(' + (room / l.home.w).toFixed(3) + ')';
+        });
+        // The set keeps moving: when it goes quiet, the first track nudges the next.
+        if (busy) idle = 0; else if ((idle += dt) > 2.2) { dots[0].vx = 420; idle = 0; }
+        return true;
+      }
+    });
+  }
+
+  // Your tracks stay yours: throw one as far as you like, it comes home.
+  const shelf = one(document, '.library-visual');
+  if (shelf) {
+    const rows = [...shelf.children].map(el => ({ el, x: 0, y: 0, a: 0, vx: 0, vy: 0, va: 0 }));
+    rows.forEach((r, i) => {
+      r.hold = holdable(r.el, {
+        down(h) { const box = r.el.getBoundingClientRect(); h.arm = (h.x - box.left) / box.width - .5; r.vx = r.vy = 0; },
+        move(h) { r.x += h.dx; r.y += h.dy; r.va += h.dy * h.arm * .03; },
+        up(h, tap) {
+          r.vx = tap ? 520 * (i % 2 ? -1 : 1) : clamp(h.vx, -2200, 2200);
+          r.vy = tap ? -60 : clamp(h.vy, -1600, 1600);
+          r.va += r.vx * .0022 + r.vy * h.arm * .004;
+        }
+      });
+    });
+    scenes.push({
+      el: shelf, measure() {}, start() { rows.forEach((r, i) => { r.vx = (i % 2 ? -1 : 1) * (150 + i * 40); }); },
+      release() { for (const r of rows) r.hold.release(); },
+      stop() { this.release(); for (const r of rows) { r.x = r.y = r.a = r.vx = r.vy = r.va = 0; r.el.style.translate = r.el.style.rotate = ''; } },
+      step(dt) {
+        let busy = false;
+        rows.forEach((r, i) => {
+          if (!r.hold.held) {
+            r.vx += (-58 * r.x - 6 * r.vx) * dt; r.vy += (-58 * r.y - 6 * r.vy) * dt;
+            r.x += r.vx * dt; r.y += r.vy * dt;
+          }
+          r.va += (-70 * r.a - 6.5 * r.va) * dt;
+          r.a = clamp(r.a + r.va * dt, -1.2, 1.2);
+          // Rows on the same shelf rub against each other.
+          for (const o of [rows[i - 1], rows[i + 1]]) if (o && !o.hold.held && Math.abs(r.y - o.y) < 14) o.vx += (r.vx - o.vx) * dt * 1.1;
+          if (r.hold.held || Math.abs(r.x) + Math.abs(r.y) + Math.abs(r.vx) * .1 + Math.abs(r.vy) * .1 + Math.abs(r.a) * 60 > .3) busy = true;
+          r.el.style.translate = r.x.toFixed(2) + 'px ' + r.y.toFixed(2) + 'px';
+          r.el.style.rotate = r.a.toFixed(4) + 'rad';
+          r.el.classList.toggle('flung', Math.abs(r.x) + Math.abs(r.y) > 14);
+        });
+        return busy;
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- headings: every letter on its own spring
+  // The words stay the page's own text. They are only cut into letters while motion is on, and put back after.
+  for (const heading of document.querySelectorAll('#hero-title, #watch-title, #player-title, .idea blockquote, #approach-title, #faq-title')) {
+    const own = [...heading.childNodes], said = heading.textContent;
+    let letters = [], cut = false, mouse = null;
+    const area = heading.parentElement;
+
+    function split(node) {
+      for (const child of [...node.childNodes]) {
+        if (child.nodeType !== Node.TEXT_NODE) { if (child.childNodes.length) { const copy = child.cloneNode(true); child.replaceWith(copy); split(copy); } continue; }
+        const parts = document.createDocumentFragment();
+        for (const word of child.data.split(/(\s+)/)) {
+          if (!word.trim()) { parts.append(word); continue; }
+          const box = document.createElement('span');
+          box.className = 'word';
+          box.setAttribute('aria-hidden', 'true'); // the whole line is the label, not letter by letter
+          for (const sign of word) {
+            const el = document.createElement('span');
+            el.className = 'glyph';
+            el.textContent = sign;
+            box.append(el);
+            letters.push({ el, x: 0, y: 0, a: 0, vx: 0, vy: 0, va: 0, wait: 0 });
+          }
+          parts.append(box);
+        }
+        child.replaceWith(parts);
+      }
+    }
+    const scene = {
+      el: heading,
+      measure() {
+        if (!cut) { cut = true; letters = []; split(heading); heading.setAttribute('aria-label', said.replace(/\s+/g, ' ').trim()); }
+        const box = heading.getBoundingClientRect();
+        for (const l of letters) l.el.style.transform = '';
+        const at = letters.map(l => l.el.getBoundingClientRect());
+        letters.forEach((l, i) => { l.homeX = at[i].left - box.left + at[i].width / 2; l.homeY = at[i].top - box.top + at[i].height / 2; });
+      },
+      start() { letters.forEach((l, i) => { l.wait = .01 + i * Math.min(.026, 1.1 / letters.length); }); },
+      stop() {
+        if (!cut) return;
+        cut = false; letters = []; mouse = null;
+        heading.replaceChildren(...own);
+        heading.removeAttribute('aria-label');
+      },
+      release() { mouse = null; },
+      step(dt) {
+        let busy = false;
+        letters.forEach((l, i) => {
+          if (l.wait > 0 && (l.wait -= dt) <= 0) { l.vy -= 230; l.va += i % 2 ? 1.6 : -1.6; }
+          const before = letters[i - 1], after = letters[i + 1];
+          let fx = -210 * l.x - 10 * l.vx, fy = -210 * l.y - 10 * l.vy;
+          for (const o of [before, after]) if (o && Math.abs(o.homeY - l.homeY) < 20) { fx += 46 * (o.x - l.x); fy += 46 * (o.y - l.y); }
+          if (mouse) {
+            const dx = l.homeX + l.x - mouse.x, dy = l.homeY + l.y - mouse.y, d = Math.hypot(dx, dy) || 1, f = Math.max(0, 1 - d / 120) ** 2;
+            fx += (dx / d * 5200 + mouse.vx * 5) * f; fy += (dy / d * 5200 + mouse.vy * 5) * f;
+            l.va += dx / d * f * 40 * dt;
+          }
+          l.vx += fx * dt; l.vy += fy * dt;
+          l.x = clamp(l.x + l.vx * dt, -60, 60); l.y = clamp(l.y + l.vy * dt, -60, 60);
+          l.va += (-190 * l.a - 11 * l.va) * dt;
+          l.a = clamp(l.a + l.va * dt, -.9, .9);
+          const live = l.wait > 0 || Math.abs(l.x) + Math.abs(l.y) + Math.abs(l.a) * 40 > .06 || Math.abs(l.vx) + Math.abs(l.vy) > 1.5;
+          if (live) { busy = true; l.moved = true; l.el.style.transform = 'translate(' + l.x.toFixed(2) + 'px,' + l.y.toFixed(2) + 'px) rotate(' + l.a.toFixed(4) + 'rad)'; }
+          else if (l.moved) { l.moved = false; l.x = l.y = l.a = l.vx = l.vy = l.va = 0; l.el.style.transform = ''; }
+        });
+        if (mouse) { mouse.vx *= Math.exp(-dt * 12); mouse.vy *= Math.exp(-dt * 12); }
+        return busy;
+      }
+    };
+    area.addEventListener('pointermove', e => {
+      if (!running || !cut || e.pointerType === 'touch') return;
+      const box = heading.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+      const dt = mouse ? Math.max(8, e.timeStamp - mouse.time) / 1000 : 1;
+      mouse = { x, y, time: e.timeStamp, vx: mouse ? clamp((x - mouse.x) / dt, -900, 900) : 0, vy: mouse ? clamp((y - mouse.y) / dt, -900, 900) : 0 };
+      wake();
+    }, { passive: true });
+    area.addEventListener('pointerleave', () => { mouse = null; });
+    heading.addEventListener('pointerup', e => {
+      if (!running || !cut || e.button !== 0) return;
+      const box = heading.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+      for (const l of letters) {
+        const dx = l.homeX - x, dy = l.homeY - y, d = Math.hypot(dx, dy) || 1, f = Math.exp(-d / 150);
+        l.vx += dx / d * 620 * f; l.vy += dy / d * 620 * f - 160 * f; l.va += (dx > 0 ? 7 : -7) * f;
+      }
+      wake();
+    });
+    new ResizeObserver(() => { if (running && cut && scene.visible) scene.measure(); }).observe(heading);
+    scenes.push(scene);
+  }
+
+  // Buttons lean towards the pointer and spring back. Not the ones that are switched off.
+  if (matchMedia('(hover: hover)').matches) for (const el of document.querySelectorAll('.header-cta, .hero .button, .mystery-action')) {
+    const b = { x: 0, y: 0, vx: 0, vy: 0, toX: 0, toY: 0 };
+    el.classList.add('magnet');
+    el.addEventListener('pointermove', e => {
+      if (!running) return;
+      const box = el.getBoundingClientRect();
+      b.toX = (e.clientX - box.left - box.width / 2) * .22; b.toY = (e.clientY - box.top - box.height / 2) * .34;
+      wake();
+    }, { passive: true });
+    el.addEventListener('pointerleave', () => { b.toX = b.toY = 0; wake(); });
+    scenes.push({
+      el, measure() {}, start() {}, release() { b.toX = b.toY = 0; },
+      stop() { b.x = b.y = b.vx = b.vy = b.toX = b.toY = 0; el.style.translate = ''; },
+      step(dt) {
+        b.vx += (320 * (b.toX - b.x) - 17 * b.vx) * dt; b.vy += (320 * (b.toY - b.y) - 17 * b.vy) * dt;
+        b.x += b.vx * dt; b.y += b.vy * dt;
+        const busy = Math.abs(b.toX - b.x) + Math.abs(b.toY - b.y) + (Math.abs(b.vx) + Math.abs(b.vy)) * .05 > .05;
+        el.style.translate = busy || b.toX || b.toY ? b.x.toFixed(2) + 'px ' + b.y.toFixed(2) + 'px' : '';
+        return busy;
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- the pile at the end: rigid bodies
+  // Records, koala coins, knobs and baubles. Grab one, throw it, or tap to pop it. Eight small steps a frame, each
+  // solving where things are and reading the speed back from that, which is what lets a heap come to rest.
+  const footer = one(document, '.site-footer');
+  if (footer) {
+    const box = document.createElement('div');
+    box.className = 'pile';
+    box.setAttribute('aria-hidden', 'true');
+    footer.before(box);
+    const sheet = layer('pile-canvas', box, false), FACES = ['mixing', 'focused', 'gaming', 'sideeye'];
+    const LABELS = [['#ff506c', '#ffe4a2'], ['#65f5ca', '#083b33'], ['#ffce66', '#5b2413'], ['#c18aff', '#2a1748'], ['#7da6ff', '#10214a']];
+    let bodies = [], w = 0, h = 0, left = 0, quiet = 0, grab = null, faces = null;
+    const G = 1900, SUBS = 8, STEP = 1 / 480;
+
+    function sprite(r, draw) {
+      const c = document.createElement('canvas'), s = sheet.scale, size = Math.ceil((r + 3) * 2);
+      c.width = c.height = Math.ceil(size * s);
+      const g = c.getContext('2d');
+      g.setTransform(s, 0, 0, s, c.width / 2, c.height / 2);
+      draw(g, r);
+      return { c, size: c.width / s };
+    }
+    const disc = (g, r, fill) => { g.beginPath(); g.arc(0, 0, r, 0, TAU); g.fillStyle = fill; g.fill(); };
+    const ring = (g, r, line, colour) => { g.beginPath(); g.arc(0, 0, r, 0, TAU); g.lineWidth = line; g.strokeStyle = colour; g.stroke(); };
+    // Each thing is two pictures: the part that turns, and the light on it, which stays where the lamp is.
+    const MAKE = {
+      record(g, r, [label, ink]) {
+        disc(g, r, '#14101d');
+        for (let i = r * .42; i < r * .97; i += 2.6) ring(g, i, .7, '#ffffff14');
+        disc(g, r * .36, label);
+        ring(g, r * .36, 1.2, '#ffe4a2');
+        g.fillStyle = ink;
+        g.fillRect(-r * .2, -r * .24, r * .4, r * .07);
+        g.fillRect(-r * .13, r * .15, r * .26, r * .045);
+        disc(g, Math.max(1.6, r * .05), '#0b1119');
+      },
+      knob(g, r) {
+        g.beginPath();
+        for (let i = 0; i <= 96; i++) { const a = i / 96 * TAU, k = r * (i % 4 < 2 ? 1 : .955); g.lineTo(Math.cos(a) * k, Math.sin(a) * k); }
+        g.fillStyle = '#3a3342'; g.fill();
+        disc(g, r * .78, '#1d1923');
+        ring(g, r * .78, 1.5, '#6d6376');
+        g.fillStyle = '#ffda78';
+        g.beginPath(); g.roundRect(-r * .055, -r * .7, r * .11, r * .42, r * .05); g.fill();
+      },
+      bauble(g, r, [colour]) {
+        disc(g, r, colour);
+        g.save();
+        g.beginPath(); g.arc(0, 0, r, 0, TAU); g.clip();
+        g.fillStyle = '#ffffff3d'; g.fillRect(-r, -r * .16, r * 2, r * .32);
+        g.fillStyle = '#ffe79f';
+        for (let i = -2; i <= 2; i++) { g.beginPath(); g.arc(i * r * .42, 0, r * .085, 0, TAU); g.fill(); }
+        g.restore();
+      },
+      koala(g, r, _, face) {
+        disc(g, r, '#ffce66');
+        ring(g, r - 1.5, 2, '#fff1bd');
+        disc(g, r * .86, '#17222f');
+        if (face?.naturalWidth) {
+          g.save();
+          g.beginPath(); g.arc(0, 0, r * .86, 0, TAU); g.clip();
+          g.imageSmoothingQuality = 'high';
+          g.drawImage(face, -r * .9, -r * .9, r * 1.8, r * 1.8);
+          g.restore();
+        }
+      }
+    };
+    const LIGHT = {
+      record(g, r) {
+        const shine = g.createConicGradient(-2.5, 0, 0);
+        for (const [at, a] of [[0, 0], [.07, .3], [.15, 0], [.5, 0], [.57, .2], [.65, 0], [1, 0]]) shine.addColorStop(at, 'rgba(220,230,255,' + a + ')');
+        g.beginPath(); g.arc(0, 0, r, 0, TAU); g.arc(0, 0, r * .38, 0, TAU, true);
+        g.fillStyle = shine; g.fill();
+        ring(g, r - .6, 1.2, '#ffffff38');
+      },
+      ball(g, r) {
+        const s = g.createRadialGradient(-r * .36, -r * .42, r * .04, 0, 0, r);
+        s.addColorStop(0, '#ffffffd9'); s.addColorStop(.2, '#ffffff38'); s.addColorStop(.55, '#ffffff00'); s.addColorStop(1, '#0a040f8c');
+        disc(g, r, s);
+      },
+      coin(g, r) { const s = g.createLinearGradient(-r, -r, r, r); s.addColorStop(0, '#ffffff40'); s.addColorStop(.45, '#ffffff00'); s.addColorStop(1, '#0a040f55'); disc(g, r, s); }
+    };
+    function picture(b) {
+      b.skin = sprite(b.r, (g, r) => MAKE[b.kind](g, r, b.colour, b.face));
+      b.light = sprite(b.r, (g, r) => LIGHT[{ record: 'record', koala: 'coin' }[b.kind] || 'ball'](g, r));
+    }
+    function fill() {
+      const base = clamp(w / 24, 24, 46), count = Math.round(clamp(w * h / (base * base * 9.6), 12, 34));
+      bodies = Array.from({ length: count }, (_, i) => {
+        const kind = i % 7 === 3 ? 'knob' : i % 3 === 1 ? 'koala' : i % 5 === 2 ? 'bauble' : 'record';
+        const r = base * { record: rand(.92, 1.3), koala: rand(.8, 1.05), knob: rand(.6, .8), bauble: rand(.46, .66) }[kind];
+        const b = { kind, r, colour: LABELS[(i + Math.floor(i / 5)) % LABELS.length], face: faces?.[i % FACES.length], held: false, fresh: true,
+          x: rand(r, w - r), y: -r - 40 - i * 46, a: rand(0, TAU), vx: rand(-90, 90), vy: 0, va: rand(-3, 3) };
+        b.im = 1 / (r * r); b.ii = 2 * b.im / (r * r); // a disc: half m r squared
+        picture(b);
+        return b;
+      });
+      quiet = 0;
+    }
+    const contacts = [];
+    // a against b, or against a wall when b is null; n points from b to a.
+    function touch(a, b, nx, ny, deep) {
+      const wa = a.im, wb = b ? b.im : 0, push = deep / (wa + wb);
+      const speed = (a.vx - (b ? b.vx : 0)) * nx + (a.vy - (b ? b.vy : 0)) * ny;
+      a.x += nx * push * wa; a.y += ny * push * wa;
+      if (b) { b.x -= nx * push * wb; b.y -= ny * push * wb; }
+      // Grip: undo the slip since the last step, unless it is more than friction can hold.
+      const tx = -ny, ty = nx, ra = -a.r, rb = b ? b.r : 0;
+      const slip = (a.x - a.px - (b ? b.x - b.px : 0)) * tx + (a.y - a.py - (b ? b.y - b.py : 0)) * ty + (a.a - a.pa) * ra - (b ? (b.a - b.pa) * rb : 0);
+      const wt = wa + wb + ra * ra * a.ii + (b ? rb * rb * b.ii : 0), hold = clamp(slip / wt, -push * .38, push * .38);
+      a.x -= tx * hold * wa; a.y -= ty * hold * wa; a.a -= hold * ra * a.ii;
+      if (b) { b.x += tx * hold * wb; b.y += ty * hold * wb; b.a += hold * rb * b.ii; }
+      if (speed < -130) contacts.push({ a, b, nx, ny, speed });
+    }
+    function solve() {
+      contacts.length = 0;
+      for (const b of bodies) {
+        if (b.held) {
+          const pull = 16, max = 2600;
+          b.vx = clamp((grab.x - grab.offX - b.x) * pull, -max, max); b.vy = clamp((grab.y - grab.offY - b.y) * pull, -max, max);
+          b.va *= Math.exp(-STEP * 5);
+        } else { b.vy += G * STEP; b.vx *= Math.exp(-STEP * .12); b.va *= Math.exp(-STEP * .5); }
+        b.px = b.x; b.py = b.y; b.pa = b.a;
+        b.x += b.vx * STEP; b.y += b.vy * STEP; b.a += b.va * STEP;
+        if (b.fresh && b.y > b.r) b.fresh = false;
+      }
+      for (let i = 0; i < bodies.length; i++) {
+        const a = bodies[i];
+        for (let j = i + 1; j < bodies.length; j++) {
+          const b = bodies[j], reach = a.r + b.r, dx = a.x - b.x, dy = a.y - b.y;
+          if (Math.abs(dx) > reach || Math.abs(dy) > reach) continue;
+          const d = Math.hypot(dx, dy);
+          if (d < reach) d > .001 ? touch(a, b, dx / d, dy / d, reach - d) : touch(a, b, 0, -1, reach);
+        }
+        if (a.y > h - a.r) touch(a, null, 0, -1, a.y - h + a.r);
+        if (a.x < a.r) touch(a, null, 1, 0, a.r - a.x);
+        if (a.x > w - a.r) touch(a, null, -1, 0, a.x - w + a.r);
+        if (!a.fresh && a.y < a.r) touch(a, null, 0, 1, a.r - a.y);
+      }
+      for (const b of bodies) { b.vx = (b.x - b.px) / STEP; b.vy = (b.y - b.py) / STEP; b.va = (b.a - b.pa) / STEP; }
+      for (const { a, b, nx, ny, speed } of contacts) {
+        const now = (a.vx - (b ? b.vx : 0)) * nx + (a.vy - (b ? b.vy : 0)) * ny, want = -speed * .34;
+        if (now >= want) continue;
+        const j = (want - now) / (a.im + (b ? b.im : 0));
+        a.vx += nx * j * a.im; a.vy += ny * j * a.im;
+        if (b) { b.vx -= nx * j * b.im; b.vy -= ny * j * b.im; }
+      }
+    }
+    function draw() {
+      const g = sheet.ctx;
+      g.clearRect(0, 0, w, h);
+      for (const b of bodies) {
+        if (b.y < -b.r) continue;
+        const s = b.skin.size, l = b.light.size;
+        g.save();
+        g.translate(b.x, b.y);
+        if (b.held) { g.shadowColor = '#ffbe5eaa'; g.shadowBlur = 26 * sheet.scale; }
+        g.save(); g.rotate(b.a); g.drawImage(b.skin.c, -s / 2, -s / 2, s, s); g.restore();
+        g.shadowColor = 'transparent';
+        g.drawImage(b.light.c, -l / 2, -l / 2, l, l);
+        g.restore();
+      }
+    }
+    const under = e => {
+      const r = sheet.el.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      return { x, y, body: bodies.find(b => Math.hypot(b.x - x, b.y - y) < b.r + 3) };
+    };
+    const hands = holdable(sheet.el, {
+      can: e => !!under(e).body,
+      down(p) {
+        const f = under({ clientX: p.x, clientY: p.y });
+        grab = { body: f.body, x: f.x, y: f.y, offX: f.x - f.body.x, offY: f.y - f.body.y };
+        grab.body.held = true;
+        quiet = 0;
+      },
+      move(p) { const r = sheet.el.getBoundingClientRect(); grab.x = p.x - r.left; grab.y = p.y - r.top; quiet = 0; },
+      up(p, tap) {
+        const b = grab.body;
+        b.held = false; grab = null; quiet = 0;
+        if (!tap) { b.vx = clamp(p.vx, -2400, 2400); b.vy = clamp(p.vy, -2400, 2400); return; }
+        // A tap pops it, and gives its neighbours a nudge.
+        b.vy = -1050; b.vx += rand(-160, 160); b.va += rand(-9, 9);
+        for (const o of bodies) if (o !== b) {
+          const dx = o.x - b.x, dy = o.y - b.y, d = Math.hypot(dx, dy) || 1, f = Math.max(0, 1 - d / 190);
+          o.vx += dx / d * 520 * f; o.vy += dy / d * 260 * f - 300 * f;
+        }
+      }
+    });
+    sheet.el.addEventListener('pointermove', e => { if (running && !grab) sheet.el.style.cursor = under(e).body ? 'grab' : ''; }, { passive: true });
+    let was = window.scrollY, when = 0, pace = 0;
+    window.addEventListener('scroll', () => {
+      const now = performance.now(), dt = Math.max(8, now - when) / 1000, speed = dt > .2 ? 0 : (window.scrollY - was) / dt, jerk = clamp(speed - pace, -3200, 3200);
+      was = window.scrollY; when = now; pace = speed;
+      if (!running || !scene.visible || Math.abs(jerk) < 300) return;
+      for (const b of bodies) if (!b.held && !b.fresh) { b.vy -= Math.abs(jerk) * rand(.03, .1); b.vx += rand(-.03, .03) * jerk; }
+      quiet = 0;
+      wake();
+    }, { passive: true });
+
+    const scene = {
+      el: box,
+      measure() {
+        const nw = box.clientWidth, nh = box.clientHeight;
+        if (nw === w && nh === h && bodies.length) return;
+        w = nw; h = nh;
+        sheet.size(w, h);
+        if (!faces) faces = FACES.map((name, i) => {
+          const img = new Image();
+          img.onload = () => { for (const b of bodies) if (b.kind === 'koala' && b.face === img) picture(b); quiet = 0; wake(); };
+          img.src = './koala-' + name + '.webp';
+          return img;
+        });
+        hands.release();
+        fill();
+      },
+      start() {},
+      release() { hands.release(); },
+      stop() { hands.release(); bodies = []; },
+      step(dt) {
+        left = Math.min(left + dt, SUBS * STEP * 2.5);
+        while (left >= STEP) { left -= STEP; solve(); }
+        draw();
+        const moving = bodies.some(b => b.held || b.fresh || Math.abs(b.vx) + Math.abs(b.vy) > 9 || Math.abs(b.va) > .12);
+        quiet = moving ? 0 : quiet + dt;
+        return quiet < .6;
+      }
+    };
+    new ResizeObserver(() => { if (running && scene.visible) { scene.measure(); wake(); } }).observe(box);
+    scenes.push(scene);
+  }
+
+  // ---------------------------------------------------------------- one clock for all of it
+  function wake() {
+    if (running && !frame && !document.hidden && scenes.some(s => s.visible)) frame = requestAnimationFrame(tick);
+  }
+  function tick(now) {
+    frame = 0;
+    // Up to about 120 pictures a second; a faster screen skips some.
+    if (last && now - last < 7.5) { wake(); return; }
+    const dt = Math.min(.04, (now - (last || now)) / 1000);
+    last = now;
+    let more = false;
+    for (const s of scenes) if (s.visible && running && s.step(dt, now)) more = true;
+    if (more) wake(); else last = 0;
+  }
+  const watcher = new IntersectionObserver(entries => {
     for (const e of entries) {
-      if (e.isIntersecting) visible.add(e.target);
-      else visible.delete(e.target);
+      const s = scenes.find(x => x.el === e.target), was = s.visible;
+      s.visible = e.isIntersecting;
+      if (s.visible && !was && running) { s.measure(); if (!s.greeted) { s.greeted = true; s.start(); } }
     }
     wake();
-  });
-  observer.observe(intro);
-  observer.observe(heroArt);
-  new ResizeObserver(measure).observe(intro);
+  }, { rootMargin: '-88px 0px 0px' }); // what is only behind the header is out of sight
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) discs.forEach(d => release(d));
-    else wake();
+    last = 0;
+    if (document.hidden) for (const s of scenes) s.release(); else wake();
   });
 
   function syncMotion() {
-    running = !heroArt.classList.contains('is-paused');
+    const go = !heroArt.classList.contains('is-paused');
+    if (go === running && syncMotion.done) return;
+    syncMotion.done = true;
+    running = go;
+    last = 0;
+    document.documentElement.classList.toggle('physics', running);
     intro.classList.toggle('vinyl-active', running);
     heroArt.classList.toggle('vinyl-active', running);
-    for (const container of [trim, heroArt.querySelector('.mixer')])
-      container.setAttribute('aria-hidden', String(!running));
-    snow.hidden = !running;
-    for (const d of discs) {
-      d.el.tabIndex = running ? 0 : -1;
-      if (!running) {
-        release(d);
-        d.velocity = 0;
-        if (d.hanging) d.angle = 0;
-        paint(d);
-      }
+    for (const container of [trim, booth.hidden]) container.setAttribute('aria-hidden', String(!running));
+    for (const s of scenes) {
+      for (const el of s.focusable || []) el.tabIndex = running ? 0 : -1;
+      if (!running) s.stop();
+      else if (s.visible) { s.measure(); s.greeted = true; s.start(); }
     }
-    if (running) {
-      measure();
-      for (const d of ornaments) flick(d, -d.direction * .58);
-    }
+    wake();
   }
+  for (const s of scenes) { s.visible = false; watcher.observe(s.el); }
   new MutationObserver(syncMotion).observe(motionToggle, { attributes: true, attributeFilter: ['aria-pressed'] });
   syncMotion();
 }
-installVinylPhysics();
+installPhysics();
