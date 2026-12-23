@@ -2041,12 +2041,16 @@ function installPhysics() {
     }
     const under = e => {
       const r = sheet.el.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-      return { x, y, body: bodies.find(b => Math.hypot(b.x - x, b.y - y) < b.r + 3) };
+      // The nearest one, with more room round it for a fingertip than for a mouse.
+      let body, best = e.pointerType === 'touch' ? 16 : 3;
+      for (const b of bodies) { const off = Math.hypot(b.x - x, b.y - y) - b.r; if (off < best) { best = off; body = b; } }
+      return { x, y, body };
     };
+    let aim = null;
     const hands = holdable(sheet.el, {
-      can: e => !!under(e).body,
-      down(p) {
-        const f = under({ clientX: p.x, clientY: p.y });
+      can: e => !!(aim = under(e)).body,
+      down() {
+        const f = aim;
         grab = { body: f.body, x: f.x, y: f.y, offX: f.x - f.body.x, offY: f.y - f.body.y };
         grab.body.held = true;
         quiet = 0;
@@ -2064,6 +2068,8 @@ function installPhysics() {
         }
       }
     });
+    // A finger on one of them is throwing it, not scrolling the page. Anywhere else in the pile still scrolls.
+    for (const type of ['touchstart', 'touchmove']) sheet.el.addEventListener(type, e => { if (grab && e.cancelable) e.preventDefault(); }, { passive: false });
     sheet.el.addEventListener('pointermove', e => { if (running && !grab) sheet.el.style.cursor = under(e).body ? 'grab' : ''; }, { passive: true });
     let was = window.scrollY, when = 0, pace = 0;
     window.addEventListener('scroll', () => {

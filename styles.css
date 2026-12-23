@@ -615,7 +615,7 @@ html:not(.physics) :is(.snow, .snowcap) { display: none; }
   user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
-.physics .disc { touch-action: none; }
+.physics .feature-visual :is(.disc, .flow-node) { touch-action: none; }
 .physics :is(.disc, .flow-node, .library-visual > span).held { cursor: grabbing; }
 .physics .flow-node { position: relative; z-index: 1; }
 .physics .library-visual > span { position: relative; }
