@@ -1238,93 +1238,376 @@ function installPhysics() {
     });
   }
 
-  // A chain of springs. Pull one track and the push runs down the queue.
+  // The set keeps moving: what is playing is liquid gold, and it pours from one track into the next, so for a moment
+  // it is in both, as a mix is. After the last track it leaps back to the first. The tracks hang on taut strings.
   const flow = one(document, '.flow-visual');
   if (flow) {
-    const dots = [...flow.querySelectorAll('.flow-node')].map(el => ({ el, x: 0, y: 0, vx: 0, vy: 0, heat: 0 }));
-    const lines = [...flow.querySelectorAll('.flow-line')];
-    let idle = 0;
-    dots.forEach(d => {
+    const card = flow.closest('.feature'), sheet = layer('flow-canvas', flow, true);
+    const dots = [...flow.querySelectorAll('.flow-node')].map(el => ({ el, x: 0, y: 0, vx: 0, vy: 0, fx: 0, fy: 0, fill: 0, r: 24, homeX: 0, homeY: 0 }));
+    const strings = [0, 1].map(() => Array.from({ length: 9 }, () => ({ x: 0, y: 0, vx: 0, vy: 0 })));
+    const DROPS = 46, GAP = 6, REACH = 13, CELL = 3, EDGE = 1.15, LEAP = 900, AIR = .78;
+    const drops = Array.from({ length: DROPS }, () => ({ x: 0, y: 0, px: 0, py: 0, vx: 0, vy: 0, to: 1, wait: 0, air: 0 }));
+    let at = 1, rest = 0, finger = null, area = { l: 0, t: 0, r: 0, b: 0 }, cols = 0, rows = 0, field = null;
+
+    const cx = d => d.homeX + d.x, cy = d => d.homeY + d.y;
+    function settle() {
+      dots.forEach(d => { d.x = d.y = d.vx = d.vy = 0; });
+      drops.forEach((p, i) => { // a sunflower: an even disc
+        const r = dots[1].r * .92 * Math.sqrt((i + .5) / DROPS), a = i * 2.39996;
+        p.x = cx(dots[1]) + Math.cos(a) * r; p.y = cy(dots[1]) + Math.sin(a) * r;
+        p.vx = p.vy = p.wait = p.air = 0; p.to = 1;
+      });
+      strings.forEach((s, i) => { const e = ends(i); s.forEach((p, n) => { const k = n / (s.length - 1); p.x = e.ax + (e.bx - e.ax) * k; p.y = e.ay + (e.by - e.ay) * k; p.vx = p.vy = 0; }); });
+      at = 1; rest = 1.6;
+    }
+    // Pour the gold into track i: the nearest drops go first.
+    function pour(i) {
+      const to = dots[i], away = p => Math.hypot(p.x - cx(to), p.y - cy(to));
+      [...drops].sort((a, b) => away(a) - away(b)).forEach((p, n) => {
+        if (p.to === i && !p.next) return;
+        p.next = i + 1; p.wait = n / DROPS * 1.05;
+      });
+      at = i; rest = 3.6;
+    }
+    function set(p) {
+      const i = p.next - 1, far = Math.abs(i - p.to) > 1;
+      p.to = i; p.next = 0;
+      if (!far) return;
+      p.air = AIR + rand(-.05, .05);
+      p.vx = (cx(dots[i]) - p.x) / p.air + rand(-14, 14);
+      p.vy = (cy(dots[i]) - p.y) / p.air - LEAP * p.air / 2 + rand(-14, 14);
+    }
+    function ends(i) {
+      const a = dots[i], b = dots[i + 1], dx = cx(b) - cx(a), dy = cy(b) - cy(a), d = Math.hypot(dx, dy) || 1;
+      const from = Math.min(a.r + 8, d / 2), to = Math.min(b.r + 8, d / 2);
+      return { ax: cx(a) + dx / d * from, ay: cy(a) + dy / d * from, bx: cx(b) - dx / d * to, by: cy(b) - dy / d * to, room: d - from - to };
+    }
+    dots.forEach((d, i) => {
       d.hold = holdable(d.el, {
         down() { d.vx = d.vy = 0; },
-        move(h) { d.x = clamp(d.x + h.dx, -70, 70); d.y = clamp(d.y + h.dy, -62, 62); },
-        up(h, tap) { d.vx = tap ? 520 : clamp(h.vx, -900, 900); d.vy = tap ? -160 : clamp(h.vy, -900, 900); }
+        move(h) {
+          d.x = clamp(d.x + h.dx, area.l + d.r - d.homeX, area.r - d.r - d.homeX); d.y = clamp(d.y + h.dy, area.t + d.r - d.homeY, area.b - d.r - d.homeY);
+          d.vx = clamp(h.vx, -1500, 1500); d.vy = clamp(h.vy, -1500, 1500);
+        },
+        up(h, tap) {
+          d.vx = tap ? 0 : clamp(h.vx, -1500, 1500); d.vy = tap ? 230 : clamp(h.vy, -1500, 1500);
+          if (tap) pour(i);
+        }
       });
     });
+    card.addEventListener('pointermove', e => {
+      const box = flow.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+      const dt = finger ? Math.max(6, e.timeStamp - finger.time) / 1000 : 1;
+      finger = { x, y, time: e.timeStamp, vx: finger ? clamp((x - finger.x) / dt, -1600, 1600) : 0, vy: finger ? clamp((y - finger.y) / dt, -1600, 1600) : 0, fresh: true };
+    }, { passive: true });
+    card.addEventListener('pointerleave', () => { finger = null; });
+
+    function move(h) {
+      // The tracks.
+      for (const d of dots) { d.fx -= 26 * d.x + 3.4 * d.vx; d.fy -= 26 * d.y + 3.4 * d.vy; }
+      for (let i = 0; i < 2; i++) {
+        const a = dots[i], b = dots[i + 1], fx = 110 * (b.x - a.x), fy = 110 * (b.y - a.y);
+        a.fx += fx; a.fy += fy; b.fx -= fx; b.fy -= fy;
+      }
+      for (const d of dots) {
+        if (d.hold.held) { if (performance.now() - d.hold.held.time > 60) d.vx = d.vy = 0; } else {
+          d.vx += d.fx * h; d.vy += d.fy * h; d.x += d.vx * h; d.y += d.vy * h;
+          if (cx(d) < area.l + d.r) { d.x = area.l + d.r - d.homeX; d.vx = Math.abs(d.vx) * .7; }
+          if (cx(d) > area.r - d.r) { d.x = area.r - d.r - d.homeX; d.vx = -Math.abs(d.vx) * .7; }
+          if (cy(d) < area.t + d.r) { d.y = area.t + d.r - d.homeY; d.vy = Math.abs(d.vy) * .7; }
+          if (cy(d) > area.b - d.r) { d.y = area.b - d.r - d.homeY; d.vy = -Math.abs(d.vy) * .7; }
+        }
+        d.fx = d.fy = 0;
+      }
+      for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) { // they knock into each other
+        const a = dots[i], b = dots[j], dx = cx(b) - cx(a), dy = cy(b) - cy(a), d = Math.hypot(dx, dy) || 1, deep = a.r + b.r + 2 - d;
+        if (deep <= 0) continue;
+        const nx = dx / d, ny = dy / d, wa = a.hold.held ? 0 : 1, wb = b.hold.held ? 0 : 1, sum = wa + wb || 1, hit = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+        a.x -= nx * deep * wa / sum; a.y -= ny * deep * wa / sum; b.x += nx * deep * wb / sum; b.y += ny * deep * wb / sum;
+        if (hit < 0) { const j2 = -1.75 * hit / sum; a.vx -= nx * j2 * wa; a.vy -= ny * j2 * wa; b.vx += nx * j2 * wb; b.vy += ny * j2 * wb; }
+      }
+      // The strings.
+      strings.forEach((s, i) => {
+        const e = ends(i), n = s.length - 1, drag = Math.exp(-h * 5);
+        s[0].x = e.ax; s[0].y = e.ay; s[n].x = e.bx; s[n].y = e.by;
+        for (let k = 1; k < n; k++) { const p = s[k]; p.vx = (p.vx + 9000 * (s[k - 1].x + s[k + 1].x - 2 * p.x) * h) * drag; p.vy = (p.vy + 9000 * (s[k - 1].y + s[k + 1].y - 2 * p.y) * h) * drag; }
+        for (let k = 1; k < n; k++) { s[k].x += s[k].vx * h; s[k].y += s[k].vy * h; }
+      });
+      // The gold: drops that keep their distance, hang together, and are drawn to their track, which feels the pull.
+      for (const p of drops) {
+        if (p.next && (p.wait -= h) <= 0) set(p);
+        if (p.air > 0) { p.air -= h; p.vy += LEAP * h; } else {
+          const d = dots[p.to], dx = cx(d) - p.x, dy = cy(d) - p.y, far = Math.hypot(dx, dy), f = 1700 / Math.max(far, 24);
+          p.vx += dx * f * h; p.vy += dy * f * h;
+          const thick = 1 - Math.exp(-h * 5.5);
+          p.vx += (d.vx - p.vx) * thick; p.vy += (d.vy - p.vy) * thick;
+          d.fx -= dx * f * .03; d.fy -= dy * f * .03;
+        }
+        p.px = p.x; p.py = p.y; p.x += p.vx * h; p.y += p.vy * h;
+      }
+      const mix = 1 - Math.exp(-h * 9);
+      for (let i = 0; i < DROPS; i++) for (let j = i + 1; j < DROPS; j++) {
+        const a = drops[i], b = drops[j], dx = b.x - a.x, dy = b.y - a.y, q = dx * dx + dy * dy;
+        if (q > GAP * GAP * 4.4 || (a.air > 0) !== (b.air > 0)) continue; // what is in the air has let go
+        const d = Math.sqrt(q) || .01, off = d < GAP ? (d - GAP) * .5 : (d - GAP) * .0022, ox = dx / d * off * .8, oy = dy / d * off * .8;
+        a.x += ox; a.y += oy; b.x -= ox; b.y -= oy;
+        if (a.air > 0) continue;
+        const tx = (b.vx - a.vx) * mix * .5 * h, ty = (b.vy - a.vy) * mix * .5 * h;
+        a.x += tx; a.y += ty; b.x -= tx; b.y -= ty;
+      }
+      for (const p of drops) {
+        p.vx = clamp((p.x - p.px) / h, -1500, 1500); p.vy = clamp((p.y - p.py) / h, -1500, 1500);
+        if (p.x < area.l + 4) { p.x = area.l + 4; p.vx = Math.abs(p.vx) * .4; } else if (p.x > area.r - 4) { p.x = area.r - 4; p.vx = -Math.abs(p.vx) * .4; }
+        if (p.y < area.t + 4) { p.y = area.t + 4; p.vy = Math.abs(p.vy) * .4; } else if (p.y > area.b - 4) { p.y = area.b - 4; p.vy = -Math.abs(p.vy) * .4; }
+      }
+    }
+
+    // One smooth skin round all the drops: add up how close each is, and trace the line where the sum is EDGE.
+    function skin(g) {
+      field.fill(0);
+      const splat = (x, y, reach, value) => {
+        const c0 = Math.max(0, Math.ceil((x - area.l - reach) / CELL)), c1 = Math.min(cols - 1, Math.floor((x - area.l + reach) / CELL));
+        const r0 = Math.max(0, Math.ceil((y - area.t - reach) / CELL)), r1 = Math.min(rows - 1, Math.floor((y - area.t + reach) / CELL));
+        for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+          const dx = area.l + c * CELL - x, dy = area.t + r * CELL - y;
+          field[r * cols + c] += value(dx * dx + dy * dy);
+        }
+      };
+      // A full track is a clean circle: the ring takes over from the drops inside it.
+      for (const d of dots) d.full = clamp((d.fill - .55) / .4, 0, 1);
+      for (const p of drops) {
+        let share = 1;
+        if (p.air <= 0) for (const d of dots) if (d.full && (p.x - cx(d)) ** 2 + (p.y - cy(d)) ** 2 < (d.r + 3) ** 2) share = 1 - d.full * .95;
+        splat(p.x, p.y, REACH, q => { const k = 1 - q / (REACH * REACH); return k > 0 ? k * k * share : 0; });
+      }
+      for (const d of dots) { const full = d.full; if (full) { const rr = (d.r - 1) ** 2; splat(cx(d), cy(d), d.r * 1.35, q => EDGE * full * Math.min(6, (rr / (q || 1)) ** 5)); } }
+      g.beginPath();
+      const X = c => area.l + c * CELL, Y = r => area.t + r * CELL;
+      for (let r = 0; r < rows - 1; r++) for (let c = 0, run = -1; c < cols; c++) {
+        const i = r * cols + c, end = c === cols - 1;
+        const a = field[i] - EDGE, b = end ? -1 : field[i + 1] - EDGE, d = field[i + cols] - EDGE, e = end ? -1 : field[i + cols + 1] - EDGE;
+        const full = !end && a >= 0 && b >= 0 && d >= 0 && e >= 0;
+        if (full) { if (run < 0) run = c; continue; }
+        if (run >= 0) { g.rect(X(run), Y(r), (c - run) * CELL, CELL); run = -1; }
+        if (end || (a < 0 && b < 0 && d < 0 && e < 0)) continue;
+        let first = true;
+        const put = (x, y) => { first ? g.moveTo(x, y) : g.lineTo(x, y); first = false; };
+        const side = (v, w, x0, y0, x1, y1) => { if (v >= 0) put(x0, y0); if ((v >= 0) !== (w >= 0)) { const k = v / (v - w); put(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k); } };
+        side(a, b, X(c), Y(r), X(c + 1), Y(r)); side(b, e, X(c + 1), Y(r), X(c + 1), Y(r + 1));
+        side(e, d, X(c + 1), Y(r + 1), X(c), Y(r + 1)); side(d, a, X(c), Y(r + 1), X(c), Y(r));
+        g.closePath();
+      }
+      g.fill();
+    }
+    const blend = (a, b, k) => 'rgb(' + a.map((v, i) => Math.round(v + (b[i] - v) * k)).join(' ') + ')';
+    function draw() {
+      const g = sheet.ctx;
+      g.save();
+      g.clearRect(0, 0, sheet.w, sheet.h);
+      g.translate(-area.l, -area.t);
+      g.lineWidth = 1; g.lineCap = 'round'; g.strokeStyle = '#817982';
+      strings.forEach((s, i) => {
+        if (ends(i).room < 3) return;
+        g.beginPath(); g.moveTo(s[0].x, s[0].y);
+        for (let k = 1; k < s.length - 1; k++) g.quadraticCurveTo(s[k].x, s[k].y, (s[k].x + s[k + 1].x) / 2, (s[k].y + s[k + 1].y) / 2);
+        g.lineTo(s[s.length - 1].x, s[s.length - 1].y); g.stroke();
+      });
+      for (const d of dots) {
+        if (d.fill > .02) { g.beginPath(); g.arc(cx(d), cy(d), d.r + 12 * d.fill, 0, TAU); g.fillStyle = '#ffda7817'; g.fill(); }
+        g.beginPath(); g.arc(cx(d), cy(d), d.r - .5, 0, TAU); g.fillStyle = '#1e1c23'; g.fill();
+      }
+      g.fillStyle = '#ffda78';
+      skin(g);
+      g.restore();
+    }
     scenes.push({
-      el: flow, start() { dots[0].vx = 420; idle = 0; }, release() { for (const d of dots) d.hold.release(); },
-      measure() { for (const d of dots) { d.homeX = d.el.offsetLeft + d.el.offsetWidth / 2; d.homeY = d.el.offsetTop + d.el.offsetHeight / 2; d.r = d.el.offsetWidth / 2; }
-        for (const l of lines) l.home = { x: l.offsetLeft + l.offsetWidth / 2, y: l.offsetTop + .5, w: l.offsetWidth }; },
-      stop() { this.release(); for (const d of dots) { d.x = d.y = d.vx = d.vy = d.heat = 0; d.el.style.translate = d.el.style.boxShadow = ''; } for (const l of lines) l.style.transform = ''; },
+      el: flow, start() { settle(); },
+      release() { for (const d of dots) d.hold.release(); },
+      measure() {
+        const l = -flow.offsetLeft, t = -flow.offsetTop, w = card.clientWidth, h = flow.offsetTop + flow.offsetHeight;
+        for (const d of dots) { d.homeX = d.el.offsetLeft + d.el.offsetWidth / 2; d.homeY = d.el.offsetTop + d.el.offsetHeight / 2; d.r = d.el.offsetWidth / 2; }
+        if (field && sheet.w === w && sheet.h === h) return;
+        area = { l, t, r: l + w, b: t + h };
+        sheet.size(w, h);
+        sheet.el.style.left = l + 'px'; sheet.el.style.top = t + 'px';
+        cols = Math.ceil(w / CELL) + 1; rows = Math.ceil(h / CELL) + 1; field = new Float32Array(cols * rows);
+        settle();
+      },
+      stop() { this.release(); field = null; for (const d of dots) { d.x = d.y = d.vx = d.vy = d.fill = 0; d.el.style.translate = d.el.style.color = d.el.style.borderColor = ''; } },
       step(dt) {
-        for (let n = 0; n < 2; n++) {
-          const h = dt / 2, push = dots.map((d, i) => {
-            let fx = -26 * d.x - 3.2 * d.vx, fy = -26 * d.y - 3.2 * d.vy;
-            for (const o of [dots[i - 1], dots[i + 1]]) if (o) { fx += 150 * (o.x - d.x); fy += 150 * (o.y - d.y); }
-            return [fx, fy];
-          });
-          dots.forEach((d, i) => {
-            if (d.hold.held) return;
-            d.vx += push[i][0] * h; d.vy += push[i][1] * h;
-            d.x = clamp(d.x + d.vx * h, -80, 80); d.y = clamp(d.y + d.vy * h, -70, 70);
-          });
+        if (finger?.fresh && !dots.some(d => d.hold.held)) { // a hand through it
+          finger.fresh = false;
+          const near2 = p => Math.max(0, 1 - Math.hypot(p.x - finger.x, p.y - finger.y) / 34);
+          for (const p of drops) { const k = near2(p) * .5; p.vx += finger.vx * k; p.vy += finger.vy * k; }
+          for (const s of strings) for (const p of s) { const k = near2(p) * .4; p.vx += finger.vx * k; p.vy += finger.vy * k; }
         }
-        let busy = false;
+        const steps = Math.max(1, Math.ceil(dt * 240));
+        for (let n = 0; n < steps; n++) move(dt / steps);
         for (const d of dots) {
-          const speed = Math.hypot(d.vx, d.vy);
-          d.heat += (Math.min(1, speed / 190) - d.heat) * dt * 9;
-          if (speed > 1.5 || Math.abs(d.x) + Math.abs(d.y) > .4 || d.hold.held) busy = true;
+          let count = 0;
+          for (const p of drops) if (p.air <= 0 && Math.hypot(p.x - cx(d), p.y - cy(d)) < d.r + 3) count++;
+          d.fill += (count / DROPS - d.fill) * Math.min(1, dt * 14);
           d.el.style.translate = d.x.toFixed(2) + 'px ' + d.y.toFixed(2) + 'px';
-          if (!d.el.classList.contains('active')) d.el.style.boxShadow = '0 0 0 ' + (d.heat * 9).toFixed(1) + 'px #ffda7824';
         }
-        lines.forEach((l, i) => {
-          const a = dots[i], b = dots[i + 1], dx = b.homeX + b.x - a.homeX - a.x, dy = b.homeY + b.y - a.homeY - a.y;
-          const room = Math.max(4, Math.hypot(dx, dy) - a.r - b.r - 16);
-          l.style.transform = 'translate(' + ((a.homeX + a.x + b.homeX + b.x) / 2 - l.home.x).toFixed(2) + 'px,' + ((a.homeY + a.y + b.homeY + b.y) / 2 - l.home.y).toFixed(2)
-            + 'px) rotate(' + Math.atan2(dy, dx).toFixed(4) + 'rad) scaleX(' + (room / l.home.w).toFixed(3) + ')';
-        });
-        // The set keeps moving: when it goes quiet, the first track nudges the next.
-        if (busy) idle = 0; else if ((idle += dt) > 2.2) { dots[0].vx = 420; idle = 0; }
+        draw();
+        for (const d of dots) { // the number is dark where there is gold behind it
+          const behind = field[clamp(Math.round((cy(d) - area.t) / CELL), 0, rows - 1) * cols + clamp(Math.round((cx(d) - area.l) / CELL), 0, cols - 1)];
+          const ring = clamp((d.fill - .55) / .4, 0, 1);
+          d.el.style.color = blend([176, 169, 178], [23, 22, 25], clamp((behind - EDGE * .75) / (EDGE * .4), 0, 1)); d.el.style.borderColor = blend([119, 112, 123], [255, 218, 120], ring);
+        }
+        if (!dots.some(d => d.hold.held) && (rest -= dt) <= 0) pour((at + 1) % 3);
         return true;
       }
     });
   }
 
-  // Your tracks stay yours: throw one as far as you like, it comes home.
+  // Your tracks stay yours: solid things with weight. Throw one and it knocks the others off the shelf, bounces off
+  // the card and tumbles, but it cannot leave, and once it is quiet they all go home.
   const shelf = one(document, '.library-visual');
   if (shelf) {
-    const rows = [...shelf.children].map(el => ({ el, x: 0, y: 0, a: 0, vx: 0, vy: 0, va: 0 }));
-    rows.forEach((r, i) => {
-      r.hold = holdable(r.el, {
-        down(h) { const box = r.el.getBoundingClientRect(); h.arm = (h.x - box.left) / box.width - .5; r.vx = r.vy = 0; },
-        move(h) { r.x += h.dx; r.y += h.dy; r.va += h.dy * h.arm * .03; },
+    const card = shelf.closest('.feature'), floor = card.querySelector('h3');
+    const tracks = [...shelf.children].map(el => ({ el, x: 0, y: 0, a: 0, vx: 0, vy: 0, va: 0, px: 0, py: 0, pa: 0, at: 'home', wait: 0 }));
+    const STEP = 1 / 480, G = 1500, hits = [];
+    let left = 0, quiet = 0, loose = 0, area = null, seen = 0, finger = null;
+    const local = (x, y) => { const box = shelf.getBoundingClientRect(); return { x: x - box.left, y: y - box.top }; };
+    const free = t => { if (t.at !== 'loose') { t.at = 'loose'; t.va = clamp(t.va, -14, 14); } quiet = loose = 0; };
+
+    tracks.forEach((t, i) => {
+      t.hold = holdable(t.el, {
+        down(h) {
+          const p = local(h.x, h.y), c = Math.cos(t.a), s = Math.sin(t.a), dx = p.x - t.x, dy = p.y - t.y;
+          t.grab = { x: p.x, y: p.y, u: dx * c + dy * s, v: dy * c - dx * s };
+        },
+        move(h) { free(t); const p = local(h.x, h.y); t.grab.x = p.x; t.grab.y = p.y; },
         up(h, tap) {
-          r.vx = tap ? 520 * (i % 2 ? -1 : 1) : clamp(h.vx, -2200, 2200);
-          r.vy = tap ? -60 : clamp(h.vy, -1600, 1600);
-          r.va += r.vx * .0022 + r.vy * h.arm * .004;
+          t.grab = null;
+          if (tap) { free(t); t.vy = -rand(480, 600); t.vx = rand(-90, 90); t.va = (i % 2 ? -1 : 1) * rand(4, 8); }
         }
       });
     });
+    // Point (px, py) of a is inside b, or past a wall when b is null. n points from b to a.
+    function touch(a, b, px, py, nx, ny, deep) {
+      const ax = px - a.x, ay = py - a.y, bx = b ? px - b.x : 0, by = b ? py - b.y : 0, ibm = b ? b.im : 0, ibi = b ? b.ii : 0;
+      const an = ax * ny - ay * nx, bn = bx * ny - by * nx, tx = -ny, ty = nx, at = ax * ty - ay * tx, bt = bx * ty - by * tx;
+      const speed = (a.vx - ay * a.va - (b ? b.vx - by * b.va : 0)) * nx + (a.vy + ax * a.va - (b ? b.vy + bx * b.va : 0)) * ny;
+      const push = Math.min(deep, 2.5) / (a.im + ibm + an * an * a.ii + bn * bn * ibi);
+      const shove = (dx, dy, ra, rb, f) => {
+        a.x += dx * f * a.im; a.y += dy * f * a.im; a.a += ra * f * a.ii;
+        if (b) { b.x -= dx * f * ibm; b.y -= dy * f * ibm; b.a -= rb * f * ibi; }
+      };
+      shove(nx, ny, an, bn, push);
+      const slip = (a.x - a.px) * tx + (a.y - a.py) * ty + (a.a - a.pa) * at - (b ? (b.x - b.px) * tx + (b.y - b.py) * ty + (b.a - b.pa) * bt : 0);
+      shove(tx, ty, at, bt, -clamp(slip / (a.im + ibm + at * at * a.ii + bt * bt * ibi), -push * .42, push * .42));
+      if (speed < -110) hits.push({ a, b, nx, ny, an, bn, speed });
+      if (b && speed < -230) for (const t of [a, b]) if (t.at === 'home') t.knocked = true;
+    }
+    const corners = t => { const c = Math.cos(t.a), s = Math.sin(t.a); return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => [t.x + u * t.w * c - v * t.h * s, t.y + u * t.w * s + v * t.h * c]); };
+    function into(a, b) { // the corners of a that are inside b
+      const c = Math.cos(b.a), s = Math.sin(b.a);
+      for (const [x, y] of corners(a)) {
+        const dx = x - b.x, dy = y - b.y, u = dx * c + dy * s, v = dy * c - dx * s, du = b.w - Math.abs(u), dv = b.h - Math.abs(v);
+        if (du <= 0 || dv <= 0) continue;
+        const k = du < dv ? Math.sign(u) : Math.sign(v) || 1;
+        du < dv ? touch(a, b, x, y, c * k, s * k, du) : touch(a, b, x, y, -s * k, c * k, dv);
+      }
+    }
+    function solve() {
+      hits.length = 0;
+      for (const t of tracks) {
+        if (t.at === 'loose') { t.vy += G * STEP; t.vx *= 1 - STEP * .3; t.va *= 1 - STEP * .8; }
+        else if (t.wait > 0) { t.wait -= STEP; t.vx = t.vy = t.va = 0; }
+        else {
+          const k = t.at === 'home' ? 95 : 70, c = t.at === 'home' ? 7 : 11;
+          t.vx += (-k * (t.x - t.homeX) - c * t.vx) * STEP; t.vy += (-k * (t.y - t.homeY) - c * t.vy) * STEP; t.va += (-k * near(t.a) - c * t.va) * STEP;
+          if (t.at === 'back' && Math.hypot(t.x - t.homeX, t.y - t.homeY) + Math.abs(near(t.a)) * 60 < 5) { t.at = 'home'; t.a = near(t.a); }
+        }
+        if (t.grab) { // held by the point you took it at, so it swings from there
+          const c = Math.cos(t.a), s = Math.sin(t.a), rx = t.grab.u * c - t.grab.v * s, ry = t.grab.u * s + t.grab.v * c;
+          const jx = (clamp((t.grab.x - t.x - rx) * 22, -2400, 2400) - t.vx + ry * t.va) / (t.im + ry * ry * t.ii) * .3;
+          t.vx += jx * t.im; t.va -= ry * jx * t.ii;
+          const jy = (clamp((t.grab.y - t.y - ry) * 22, -2400, 2400) - t.vy - rx * t.va) / (t.im + rx * rx * t.ii) * .3;
+          t.vy += jy * t.im; t.va += rx * jy * t.ii;
+          t.va *= 1 - STEP * 3;
+        }
+        t.px = t.x; t.py = t.y; t.pa = t.a;
+        t.x += t.vx * STEP; t.y += t.vy * STEP; t.a += t.va * STEP;
+      }
+      for (let i = 0; i < tracks.length; i++) for (let j = i + 1; j < tracks.length; j++) {
+        const a = tracks[i], b = tracks[j];
+        if (a.at === 'back' || b.at === 'back' || Math.hypot(a.x - b.x, a.y - b.y) > a.w + b.w + a.h) continue;
+        into(a, b); into(b, a);
+      }
+      for (const t of tracks) if (t.at === 'loose') for (const [x, y] of corners(t)) {
+        if (y > area.b) touch(t, null, x, y, 0, -1, y - area.b);
+        if (y < area.t) touch(t, null, x, y, 0, 1, area.t - y);
+        if (x < area.l) touch(t, null, x, y, 1, 0, area.l - x);
+        if (x > area.r) touch(t, null, x, y, -1, 0, x - area.r);
+      }
+      for (const t of tracks) { t.vx = (t.x - t.px) / STEP; t.vy = (t.y - t.py) / STEP; t.va = clamp((t.a - t.pa) / STEP, -30, 30); }
+      for (const { a, b, nx, ny, an, bn, speed } of hits) {
+        const now = (a.vx - (b ? b.vx : 0)) * nx + (a.vy - (b ? b.vy : 0)) * ny + a.va * an - (b ? b.va * bn : 0), want = -speed * .32;
+        if (now >= want) continue;
+        const f = (want - now) / (a.im + (b ? b.im : 0) + an * an * a.ii + (b ? bn * bn * b.ii : 0));
+        a.vx += nx * f * a.im; a.vy += ny * f * a.im; a.va += an * f * a.ii;
+        if (b) { b.vx -= nx * f * b.im; b.vy -= ny * f * b.im; b.va -= bn * f * b.ii; }
+      }
+      for (const t of tracks) {
+        if (t.at === 'home' && (t.knocked || Math.hypot(t.x - t.homeX, t.y - t.homeY) > 13)) free(t);
+        t.knocked = false;
+      }
+    }
+    // Brush past and they rock; a real swipe takes them off the shelf.
+    card.addEventListener('pointermove', e => {
+      if (!running || !area || tracks.some(t => t.grab)) { finger = null; return; }
+      const p = local(e.clientX, e.clientY), was = finger, dt = was ? Math.max(6, e.timeStamp - was.time) / 1000 : 1;
+      finger = { ...p, time: e.timeStamp };
+      if (!was || dt > .12) return;
+      const vx = clamp((p.x - was.x) / dt, -2400, 2400), vy = clamp((p.y - was.y) / dt, -2400, 2400), hard = Math.hypot(vx, vy) > 1900;
+      for (const t of tracks) {
+        const dx = p.x - t.x, dy = p.y - t.y;
+        if (t.at === 'back' || Math.abs(dx) > t.w || Math.abs(dy) > t.h + 3) continue;
+        const f = hard ? .16 : .035;
+        t.vx += vx * f; t.vy += vy * f; t.va += (dx * vy - dy * vx) * f * .00012 * (hard ? 1 : 2);
+        if (hard) free(t);
+        wake();
+      }
+    }, { passive: true });
+    card.addEventListener('pointerleave', () => { finger = null; });
+
+    function home() { for (const t of tracks) { t.x = t.homeX; t.y = t.homeY; t.a = t.vx = t.vy = t.va = t.wait = 0; t.at = 'home'; t.grab = null; } quiet = loose = left = 0; }
     scenes.push({
-      el: shelf, measure() {}, start() { rows.forEach((r, i) => { r.vx = (i % 2 ? -1 : 1) * (150 + i * 40); }); },
-      release() { for (const r of rows) r.hold.release(); },
-      stop() { this.release(); for (const r of rows) { r.x = r.y = r.a = r.vx = r.vy = r.va = 0; r.el.style.translate = r.el.style.rotate = ''; } },
+      el: shelf,
+      measure() {
+        const width = card.clientWidth * 1e4 + floor.offsetTop;
+        if (area && seen === width) return;
+        seen = width;
+        area = { l: -shelf.offsetLeft, t: -shelf.offsetTop, r: card.clientWidth - shelf.offsetLeft, b: floor.offsetTop - shelf.offsetTop - 7 };
+        for (const t of tracks) {
+          t.w = t.el.offsetWidth / 2; t.h = t.el.offsetHeight / 2; t.homeX = t.el.offsetLeft + t.w; t.homeY = t.el.offsetTop + t.h;
+          t.im = 1; t.ii = 3 / (t.w * t.w + t.h * t.h); // a flat bar
+        }
+        home();
+      },
+      start() { const t = tracks[0]; free(t); t.vy = -430; t.vx = 60; t.va = 5; },
+      release() { for (const t of tracks) t.hold.release(); },
+      stop() { this.release(); area = null; for (const t of tracks) { t.at = 'home'; t.grab = null; t.el.style.translate = t.el.style.rotate = ''; t.el.classList.remove('flung'); } },
       step(dt) {
-        let busy = false;
-        rows.forEach((r, i) => {
-          if (!r.hold.held) {
-            r.vx += (-58 * r.x - 6 * r.vx) * dt; r.vy += (-58 * r.y - 6 * r.vy) * dt;
-            r.x += r.vx * dt; r.y += r.vy * dt;
-          }
-          r.va += (-70 * r.a - 6.5 * r.va) * dt;
-          r.a = clamp(r.a + r.va * dt, -1.2, 1.2);
-          // Rows on the same shelf rub against each other.
-          for (const o of [rows[i - 1], rows[i + 1]]) if (o && !o.hold.held && Math.abs(r.y - o.y) < 14) o.vx += (r.vx - o.vx) * dt * 1.1;
-          if (r.hold.held || Math.abs(r.x) + Math.abs(r.y) + Math.abs(r.vx) * .1 + Math.abs(r.vy) * .1 + Math.abs(r.a) * 60 > .3) busy = true;
-          r.el.style.translate = r.x.toFixed(2) + 'px ' + r.y.toFixed(2) + 'px';
-          r.el.style.rotate = r.a.toFixed(4) + 'rad';
-          r.el.classList.toggle('flung', Math.abs(r.x) + Math.abs(r.y) > 14);
-        });
+        left = Math.min(left + dt, .04);
+        while (left >= STEP) { left -= STEP; solve(); }
+        const out = tracks.filter(t => t.at === 'loose'), held = tracks.some(t => t.grab);
+        if (out.length && !held) {
+          loose += dt;
+          quiet = out.every(t => Math.hypot(t.vx, t.vy) < 26 && Math.abs(t.va) < .4) ? quiet + dt : 0;
+          if (quiet > .9 || loose > 6) { out.forEach((t, i) => { t.at = 'back'; t.wait = i * .13; t.a = near(t.a); t.vx = t.vy = t.va = 0; }); quiet = loose = 0; }
+        }
+        let busy = out.length > 0 || held;
+        for (const t of tracks) {
+          const x = t.x - t.homeX, y = t.y - t.homeY;
+          if (t.at === 'back' || Math.abs(x) + Math.abs(y) + Math.abs(t.a) * 60 > .3 || Math.abs(t.vx) + Math.abs(t.vy) > 3) busy = true;
+          t.el.style.translate = x.toFixed(2) + 'px ' + y.toFixed(2) + 'px';
+          t.el.style.rotate = t.a.toFixed(4) + 'rad';
+          t.el.classList.toggle('flung', t.at !== 'home');
+        }
         return busy;
       }
     });

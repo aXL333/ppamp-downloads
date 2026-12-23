@@ -618,7 +618,6 @@ html:not(.physics) :is(.snow, .snowcap) { display: none; }
 .physics .disc { touch-action: none; }
 .physics :is(.disc, .flow-node, .library-visual > span).held { cursor: grabbing; }
 .physics .flow-node { position: relative; z-index: 1; }
-.physics .flow-node:not(.active) { background: #1e1c23; }
 .physics .library-visual > span { position: relative; }
 .physics .library-visual > span:is(.held, .flung) { z-index: 2; box-shadow: 0 10px 22px #0009; }
 .physics .feature:has(.library-visual) { overflow: visible; position: relative; }
@@ -673,3 +672,11 @@ html:not(.physics) :is(.air, .pile) { display: none; }
 .idea em { font-style: normal; color: var(--lime); }
 .idea strong { font-weight: inherit; color: var(--mint); }
 @media (min-width: 561px) { .idea strong { white-space: nowrap; } }
+
+/* The queue is drawn on a canvas under the numbers; the drawing it replaces is only for when motion is off. */
+.flow-canvas { position: absolute; pointer-events: none; }
+html:not(.physics) .flow-canvas { display: none; }
+.physics .feature:has(.flow-visual) { position: relative; }
+.physics .flow-node, .physics .flow-node.active { background: transparent; box-shadow: none; }
+.physics .flow-line { opacity: 0; }
+.physics .library-visual > span { will-change: translate, rotate; }
