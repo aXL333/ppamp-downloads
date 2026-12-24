@@ -7,7 +7,21 @@ window.addEventListener('scroll', updateHeader, { passive: true });
 const details = document.querySelectorAll('.faq-list details');
 for (const item of details) {
   item.addEventListener('toggle', () => {
-    if (item.open) for (const other of details) if (other !== item) other.open = false;
+    if (item.open && !item.peeking) for (const other of details) if (other !== item) other.open = false;
+  });
+}
+// A mouse over this one shows the answer; a click keeps it. Only the last in the list: one that opened higher up
+// would push the next question out from under the pointer.
+for (const item of document.querySelectorAll('.faq-list details[data-hover]')) {
+  item.addEventListener('pointerenter', event => {
+    if (event.pointerType === 'mouse' && !item.open) item.peeking = item.open = true;
+  });
+  item.addEventListener('pointerleave', () => {
+    if (item.peeking) item.peeking = item.open = false;
+  });
+  item.querySelector('summary').addEventListener('click', event => {
+    if (item.peeking && event.detail > 0) event.preventDefault();
+    item.peeking = false;
   });
 }
 
