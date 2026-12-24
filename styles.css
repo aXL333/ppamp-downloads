@@ -698,3 +698,19 @@ html:not(.physics) .pair-canvas { display: none; }
 .physics .feature-large { position: relative; }
 .physics .bridge { cursor: grab; touch-action: pan-y; user-select: none; -webkit-tap-highlight-color: transparent; }
 .physics .bridge.held { cursor: grabbing; }
+
+.tell-me { margin-top: 30px; max-width: 520px; }
+.tell-me > label { display: block; margin-bottom: 10px; font-size: 14px; font-weight: 600; color: #efe6dc; }
+.tell-me-row { display: flex; flex-wrap: wrap; gap: 10px; }
+.tell-me input[type="email"] {
+  flex: 1 1 220px; min-width: 0; min-height: 48px; padding: 0 16px;
+  font: 16px var(--body); color: var(--ink); background: #0e0d12b3; border: 1px solid #ffffff2e; border-radius: 8px;
+}
+.tell-me input[type="email"]::placeholder { color: #9d96a1; }
+.tell-me input[type="email"]:hover { border-color: #ffffff52; }
+.tell-me .button { border: 0; cursor: pointer; }
+.tell-me .button:disabled { opacity: .55; cursor: progress; }
+.tell-me-trap { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.release-copy .tell-me-note { margin: 12px 0 0; font-size: 13px; line-height: 1.6; color: #aaa4ab; }
+.tell-me-note.is-good { color: var(--mint); }
+.tell-me-note.is-bad { color: #ff9db1; }

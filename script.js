@@ -2420,3 +2420,20 @@ function installPhysics() {
   syncMotion();
 }
 installPhysics();
+
+// The mailing list. Without this the form still works: it opens the answer as a page.
+for (const form of document.querySelectorAll('.tell-me')) {
+  const note = form.querySelector('.tell-me-note'), button = form.querySelector('button');
+  const tell = (text, kind) => { note.textContent = text; note.className = `tell-me-note ${kind}`; };
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    button.disabled = true;
+    try {
+      const answer = await fetch(form.action, { method: 'POST', body: new URLSearchParams(new FormData(form)), headers: { Accept: 'application/json' }, credentials: 'omit' });
+      const { ok, text } = await answer.json();
+      tell(text, ok ? 'is-good' : 'is-bad');
+      if (ok) form.reset();
+    } catch { tell('That did not go through. Please try again in a while.', 'is-bad'); }
+    button.disabled = false;
+  });
+}
