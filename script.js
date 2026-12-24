@@ -453,7 +453,7 @@ function installPhysics() {
       for (let i = 0; i <= spans * LINKS; i++) {
         const t = (i % LINKS) / LINKS, x = start + i * SPAN / LINKS, y = 4 * sag * t * (1 - t);
         nodes.push({ x, y, px: x, py: y, fixed: i % LINKS === 0 });
-        if (i % 2) bulbs.push({ node: i, colour: ((i % LINKS) - 1) / 2, angle: 0, spin: 0, heat: 0, on: true, vx: 0, snow: 0, pace: rand(.02, .05) });
+        if (i % 2) bulbs.push({ node: i, colour: ((i % LINKS) - 1) / 2, angle: 0, spin: 0, heat: 0, on: true, vx: 0, snow: 0, pace: rand(.02, .05), bear: rand(0, 45) });
       }
       sprites = COLOURS.map(drawBulb);
       for (let i = 0; i < 160; i++) wireStep(0);
@@ -556,7 +556,7 @@ function installPhysics() {
     let ledges = [], reach = null, floor = null;
     function ledge(x0, count, bottom, depth) {
       return { x0, count, bottom, depth, top: new Float32Array(count).fill(Infinity),
-        cap: new Float32Array(count), snow: new Float32Array(count) };
+        cap: new Float32Array(count), most: new Float32Array(count), snow: new Float32Array(count), parts: [] };
     }
     function finish(l) {
       // Snow rounds off towards an edge and slips off anything steep.
@@ -572,10 +572,24 @@ function installPhysics() {
         l.cap[i] = l.top[i] < Infinity ? Math.min(l.depth, .8 + Math.sqrt(Math.min(edge[i], run)) * 2.4) * flat : 0;
         l.snow[i] = l.cap[i] * (.14 + .08 * Math.sin(i * .045) + .05 * Math.sin(i * .21));
       }
+      // Each unbroken stretch carries its own load. It can only slip off an end that has no wall beside it.
+      l.parts = [];
+      for (let i = 0; i < l.count; i++) {
+        if (!l.cap[i]) continue;
+        const from = i;
+        while (i + 1 < l.count && l.cap[i + 1] && joined(i, i + 1)) i++;
+        const part = { from, to: i + 1, hold: rand(1.02, 1.28), thin: (i - from) * BIN < l.depth * 1.6, bear: 0, ways: [] };
+        part.bear = patience(part);
+        if (!(l.top[from - 1] < l.top[from] - 4)) part.ways.push(-1);
+        if (!(l.top[i + 1] < l.top[i] - 4)) part.ways.push(1);
+        if (i - from > 3) l.parts.push(part);
+        // Here and there it is nearly too much already.
+        for (let j = from; j <= i; j++) l.most[j] = l.cap[j] * (part.ways.length ? 1.35 : 1);
+      }
       ledges.push(l);
     }
     function readLedges() {
-      ledges = [];
+      ledges = []; slabs = []; lumps = [];
       const box = intro.getBoundingClientRect(), style = getComputedStyle(title), size = parseFloat(style.fontSize);
       const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
       const font = style.fontStyle + ' ' + style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
@@ -616,11 +630,19 @@ function installPhysics() {
       }
       reach = { top: Math.min(...ledges.map(l => l.bottom)) - size * 1.25, left: Math.min(...ledges.map(l => l.x0)),
         right: Math.max(...ledges.map(l => l.x0 + l.count * BIN)) };
+      // A few heaps are nearly too much already, so nobody waits a minute to see one go.
+      const ripe = ledges.flatMap(l => l.parts.filter(part => part.ways.length && !part.thin).map(part => [l, part]));
+      for (let k = 0; k < 5 && ripe.length; k++) {
+        const [l, part] = ripe.splice(Math.floor(Math.random() * ripe.length), 1)[0], full = 1 - k * .08;
+        for (let i = part.from; i < part.to; i++) l.snow[i] = l.cap[i] * full;
+        part.hold = 1.04; part.bear = k * 4 + rand(0, 3);
+      }
       // The bank along the bottom, where every flake that misses the rest comes down.
       floor = ledge(0, Math.ceil(width / BIN) + 1, height, clamp(width * .02, 15, 30));
       floor.top.fill(height);
       for (let i = 0; i < floor.count; i++) {
         floor.cap[i] = floor.depth * (.62 + .24 * Math.sin(i * .013 + 1) + .14 * Math.sin(i * .041));
+        floor.most[i] = floor.cap[i] * 1.2;
         floor.snow[i] = floor.cap[i] * .15;
       }
       ledges.push(floor);
@@ -628,23 +650,148 @@ function installPhysics() {
     // What lies still fills up by itself in under a minute; what lands on it shows at once.
     function pile(l, at, size, spread) {
       for (let j = Math.max(0, at - spread); j <= Math.min(l.count - 1, at + spread); j++)
-        l.snow[j] = Math.min(l.cap[j], l.snow[j] + size * (1 - Math.abs(j - at) / (spread + 1)));
+        l.snow[j] = Math.min(l.most[j], l.snow[j] + size * (1 - Math.abs(j - at) / (spread + 1)));
+    }
+    // Too much of it and the stretch lets go: it creeps, then runs, and goes over the end in lumps.
+    let slabs = [], lumps = [];
+    const LIP = 7;
+    // How long a heap sits there overloaded. A narrow stem holds on longest.
+    const patience = part => part.thin ? rand(70, 280) : rand(8, 120);
+    function load(l, part) {
+      let snow = 0, cap = 0;
+      for (let i = part.from; i < part.to; i++) { snow += l.snow[i]; cap += l.cap[i]; }
+      return snow / cap;
+    }
+    function slip(l, part) {
+      if (!part.ways.length || slabs.length > 9) return;
+      const drop = l.top[part.to - 1] - l.top[part.from]; // the lower end wins, if there is one
+      let way = Math.abs(drop) > 4 ? Math.sign(drop) : Math.random() < .5 ? 1 : -1;
+      if (!part.ways.includes(way)) way = part.ways[0];
+      const all = part.to - part.from, take = all > 44 ? Math.round(rand(22, 40)) : all;
+      const from = way > 0 ? part.to - take : part.from, h = new Float32Array(take);
+      let bulk = 0;
+      for (let k = 0; k < take; k++) { h[k] = l.snow[from + k] * .92; l.snow[from + k] *= .08; bulk += h[k] * BIN; }
+      slabs.push({ l, from, way, h, edge: way > 0 ? part.to - 1 : part.from, lost: 0, at: 0, v: 3, mass: 0, bite: Math.max(12, bulk / rand(3, 6)) });
+      part.hold = rand(1.02, 1.28);
+      part.bear = patience(part);
+    }
+    function lump(x, y, vx, vy, r, skip) {
+      if (lumps.length < 70 && r > .9) lumps.push({ x, y, vx, vy, r, skip, turn: rand(0, TAU), spin: rand(-5, 5) });
+    }
+    function slideStep(dt) {
+      slabs = slabs.filter(s => {
+        s.v = Math.min(230, s.v + (14 + s.at * 14) * dt);
+        s.at += s.v * dt;
+        const n = s.h.length;
+        while (s.lost < n) {
+          const k = s.way > 0 ? n - 1 - s.lost : s.lost;
+          if (s.way * (s.from + k - s.edge) * BIN + s.at < LIP) break;
+          s.mass += s.h[k] * BIN;
+          s.lost++;
+          if (s.mass > s.bite || s.lost === n) {
+            const size = Math.sqrt(s.mass / Math.PI);
+            lump(s.l.x0 + s.edge * BIN + s.way * LIP, s.l.top[s.edge] - size * .3, s.way * Math.min(s.v, 80) * rand(.4, .9), rand(10, 45), clamp(size, 1, 8), s.l);
+            s.mass = 0;
+          }
+        }
+        return s.lost < n;
+      });
+      const falling = lumps;
+      lumps = [];
+      for (const p of falling) {
+        p.vy += 640 * dt;
+        p.x += p.vx * dt; p.y += p.vy * dt; p.turn += p.spin * dt;
+        if (Math.random() < dt * 9) puff(p.x, p.y - p.r, p.vx * .3 + rand(-14, 14), p.vy * .4, rand(.6, 1.3));
+        const on = p.vy > 0 && ledges.find(l => {
+          const i = Math.floor((p.x - l.x0) / BIN);
+          if (l === p.skip || i < 0 || i >= l.count || l.top[i] === Infinity) return false;
+          const deep = p.y + p.r * .4 - l.top[i] + l.snow[i];
+          return deep > 0 && deep < 30;
+        });
+        if (!on) { if (p.y < height + 12) lumps.push(p); continue; }
+        // It bursts where it lands, adds its weight there, and what is left goes on down.
+        const spot = Math.floor((p.x - on.x0) / BIN), under = on.parts.find(part => spot >= part.from && spot < part.to);
+        pile(on, spot, p.r * .4, 6);
+        if (under) under.bear -= p.r * 3;
+        for (let k = 0; k < 2 + p.r; k++) puff(p.x + rand(-p.r, p.r), p.y - p.r * .5, rand(-85, 85), rand(-120, -15), rand(.7, 1.8));
+        if (on !== floor && p.r > 2.6) lump(p.x, p.y - 1, rand(-55, 55), rand(-70, -20), p.r * .62, on);
+      }
+    }
+    function drawSlides(g) {
+      g.fillStyle = '#e4f3ff';
+      for (const s of slabs) {
+        const n = s.h.length, a = s.way > 0 ? 0 : s.lost, b = s.way > 0 ? n - s.lost : n;
+        if (b - a < 2) continue;
+        const base = k => {
+          const over = s.way * (s.from + k - s.edge) * BIN + s.at;
+          return over > 0 ? s.l.top[s.edge] + over * over * .07 : s.l.top[clamp(Math.round(s.from + k + s.way * s.at / BIN), 0, s.l.count - 1)];
+        };
+        const x = k => s.l.x0 + (s.from + k) * BIN + s.way * s.at;
+        g.beginPath();
+        g.moveTo(x(a) - 1, base(a) + .8);
+        for (let k = a; k < b; k++) g.lineTo(x(k), base(k) - (s.h[Math.max(a, k - 1)] + s.h[k] * 2 + s.h[Math.min(b - 1, k + 1)]) / 4);
+        g.lineTo(x(b - 1) + 1, base(b - 1) + .8);
+        for (let k = b - 1; k >= a; k--) g.lineTo(x(k), base(k) + .8);
+        g.closePath();
+        g.fill();
+      }
+      for (const p of lumps) {
+        g.beginPath();
+        for (let k = 0; k < 3; k++) {
+          const a = p.turn + k * 2.1, d = p.r * .42, q = p.r * (.8 - k * .13), x = p.x + Math.cos(a) * d, y = p.y + Math.sin(a) * d;
+          g.moveTo(x + q, y);
+          g.arc(x, y, q, 0, TAU);
+        }
+        g.fill();
+      }
+    }
+    // Knock the page or a letter hard enough and whatever is close to going goes.
+    function loosen(share, near) {
+      for (const l of ledges) for (const part of l.parts)
+        if (load(l, part) > share && near(l.x0 + (part.from + part.to) / 2 * BIN, l.top[part.from])) slip(l, part);
     }
     const centre = r => { const long = r.length + r.ext;
       return r.state === 'hang' ? { x: r.homeX - Math.sin(r.angle) * long, y: Math.cos(r.angle) * long } : r; };
     function settle(dt) {
-      for (const l of ledges) for (let i = 0; i < l.count; i++)
-        if (l.snow[i] < l.cap[i]) l.snow[i] = Math.min(l.cap[i], l.snow[i] + l.cap[i] * dt * (.016 + .009 * Math.sin(i * .083)));
+      for (const l of ledges) {
+        for (let i = 0; i < l.count; i++)
+          if (l.snow[i] < l.most[i]) l.snow[i] = Math.min(l.most[i], l.snow[i] + l.cap[i] * dt * (.018 + .008 * Math.sin(i * .083)));
+        for (const part of l.parts) if (load(l, part) > part.hold && (part.bear -= dt) < 0) slip(l, part);
+      }
       for (const r of records) {
         if (r.state === 'gone') { r.snow = 0; continue; }
-        if (r.state === 'hang' && !r.hold.held && Math.abs(r.spin) < .9 && Math.abs(r.extV) < 120) { r.snow = Math.min(1, r.snow + dt / 40); continue; }
+        if (r.state === 'hang' && !r.hold.held && Math.abs(r.spin) < .9 && Math.abs(r.extV) < 120) {
+          r.snow = Math.min(1, r.snow + dt / 40);
+          if (!r.slipV) { if (r.snow === 1 && (r.bear -= dt) < 0) r.slipV = .05 * (Math.sign(r.angle) || r.side); continue; }
+          // The whole cap goes round the rim, then drops off the side. The record springs up without it.
+          r.slipV += (r.slip * 14 + Math.sign(r.slipV) * .1) * dt;
+          r.slip += r.slipV * dt;
+          if (Math.abs(r.slip) < .8) continue;
+          const at = centre(r), way = Math.sign(r.slip);
+          for (let k = 0; k < 6; k++) {
+            const a = r.slip + way * (k * .17 - .3);
+            lump(at.x + Math.sin(a) * (r.radius + 3), at.y - Math.cos(a) * (r.radius + 3), way * rand(10, 45), rand(10, 60), r.radius * rand(.08, .16), null);
+          }
+          r.snow = r.slip = r.slipV = 0; r.bear = rand(3, 20); r.extV -= 55; r.spin += way * .25;
+          continue;
+        }
         const off = r.snow * Math.min(1, dt * 5), at = centre(r);
         r.snow -= off;
+        r.slip = r.slipV = 0;
         if (Math.random() < off * r.radius * .7) { const a = rand(-.9, .9);
           puff(at.x + Math.sin(a) * r.radius, at.y - Math.cos(a) * r.radius - 3, (r.state === 'hang' ? -r.spin * r.length * .5 : r.vx * .4) + rand(-30, 30), rand(-50, 10)); }
       }
       for (const b of bulbs) {
-        if (b.heat < .2 && Math.abs(b.spin) < 5) { b.snow = Math.min(1, b.snow + dt * b.pace); continue; }
+        if (b.heat < .2 && Math.abs(b.spin) < 5) {
+          b.snow = Math.min(1, b.snow + dt * b.pace);
+          if (b.snow === 1 && (b.bear -= dt) < 0) {
+            const n = nodes[b.node], way = Math.sign(b.angle) || 1;
+            lump(n.x + way * 4, n.y - 1, way * rand(4, 18), 0, rand(1.8, 2.8), null);
+            b.snow = 0; b.bear = rand(8, 50); b.spin -= way * 1.6;
+            if (!n.fixed) n.py += .28;
+          }
+          continue;
+        }
         if (b.snow > .2 && Math.random() < .5) puff(nodes[b.node].x, nodes[b.node].y - 3, b.vx * .4 + rand(-25, 25), rand(-30, 0), rand(.8, 1.6));
         b.snow *= Math.exp(-dt * 7);
       }
@@ -673,6 +820,7 @@ function installPhysics() {
       }
     }
     function burst(x, y) {
+      loosen(.7, (px, py) => Math.hypot(px - x, py - y) < 230);
       for (let i = 0; i < 8; i++) {
         const a = i / 8 * TAU, cx = Math.cos(a), cy = Math.sin(a);
         air.push(x + cx * 16, y + cy * 16, x + cx * 40, y + cy * 40, 24, [cx * 560, cy * 560, 0], tint(GLOW[(i >> 1) % 5], .55));
@@ -687,6 +835,7 @@ function installPhysics() {
       }
     }
     function shake(force) {
+      loosen(.85, () => Math.random() < force * 1.5);
       for (const l of ledges) for (let i = 0; i < l.count; i++)
         if (Math.random() < force * .3) knock(l, i, rand(.2, .8), rand(-40, 40), -40 * force);
     }
@@ -733,10 +882,10 @@ function installPhysics() {
         if (r.state === 'gone' || r.snow < .04) continue;
         const { x, y } = centre(r), deep = r.snow * r.radius * .24;
         g.beginPath();
-        g.arc(x, y, r.radius - 1, -TAU / 4 - 1.02, -TAU / 4 + 1.02);
+        g.arc(x, y, r.radius - 1, -TAU / 4 - 1.02 + r.slip, -TAU / 4 + 1.02 + r.slip);
         for (let k = 10; k >= -10; k--) {
-          const a = k * .102;
-          g.lineTo(x + Math.sin(a) * r.radius, y - Math.cos(a) * r.radius - deep * Math.cos(k * .157) ** .7 * (1 + .1 * Math.sin(k * 1.3)));
+          const a = k * .102 + r.slip, thick = deep * Math.cos(k * .157) ** .7 * (1 + .1 * Math.sin(k * 1.3));
+          g.lineTo(x + Math.sin(a) * r.radius + Math.sin(r.slip) * thick, y - Math.cos(a) * r.radius - Math.cos(r.slip) * thick);
         }
         g.closePath();
         g.fill();
@@ -766,6 +915,7 @@ function installPhysics() {
           g.stroke();
         }
       }
+      drawSlides(g);
       g.fillStyle = '#f2faff';
       for (const p of powder) {
         g.globalAlpha = p.born === undefined ? clamp(p.life, 0, .95) : clamp(p.born * .8, 0, .8);
@@ -823,7 +973,7 @@ function installPhysics() {
     // The two records hang on springy string. Pull one too far and the string lets go: throw it, and it rolls
     // over the headline and off the page. A new one comes down in its place.
     const records = [...trim.querySelectorAll('i')].map((el, i) => ({
-      el, side: i ? -1 : 1, state: 'hang', angle: 0, spin: 0, ext: 0, extV: 0, x: 0, y: 0, vx: 0, vy: 0, turn: 0, turnV: 0, age: 0, snow: 0
+      el, side: i ? -1 : 1, state: 'hang', angle: 0, spin: 0, ext: 0, extV: 0, x: 0, y: 0, vx: 0, vy: 0, turn: 0, turnV: 0, age: 0, snow: 0, slip: 0, slipV: 0, bear: rand(1, 9)
     }));
     const pivot = r => ({ x: r.homeX, y: 0 });
 
@@ -841,7 +991,7 @@ function installPhysics() {
       r.el.classList.toggle('loose', r.state !== 'hang');
     }
     function rehang(r) {
-      Object.assign(r, { state: 'hang', angle: r.side * .12, spin: 0, ext: -r.length - r.radius - 20, extV: 0, age: 0, snow: 0 });
+      Object.assign(r, { state: 'hang', angle: r.side * .12, spin: 0, ext: -r.length - r.radius - 20, extV: 0, age: 0, snow: 0, slip: 0, slipV: 0 });
       r.el.style.visibility = '';
       place(r);
     }
@@ -1052,6 +1202,7 @@ function installPhysics() {
         air.step(dt);
         powderStep(dt);
         settle(dt);
+        slideStep(dt);
         snowfall(dt, now);
         drawWire(now);
         drawFront();
