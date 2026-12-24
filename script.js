@@ -453,7 +453,7 @@ function installPhysics() {
       for (let i = 0; i <= spans * LINKS; i++) {
         const t = (i % LINKS) / LINKS, x = start + i * SPAN / LINKS, y = 4 * sag * t * (1 - t);
         nodes.push({ x, y, px: x, py: y, fixed: i % LINKS === 0 });
-        if (i % 2) bulbs.push({ node: i, colour: ((i % LINKS) - 1) / 2, angle: 0, spin: 0, heat: 0, on: true, vx: 0 });
+        if (i % 2) bulbs.push({ node: i, colour: ((i % LINKS) - 1) / 2, angle: 0, spin: 0, heat: 0, on: true, vx: 0, snow: 0, pace: rand(.02, .05) });
       }
       sprites = COLOURS.map(drawBulb);
       for (let i = 0; i < 160; i++) wireStep(0);
@@ -508,6 +508,14 @@ function installPhysics() {
       g.strokeStyle = '#638684';
       g.lineWidth = 2;
       g.stroke();
+      g.beginPath();
+      for (const b of bulbs) if (b.snow > .3) for (const [i, k] of [[b.node - 1, b.node], [b.node, b.node + 1]]) {
+        g.moveTo(nodes[i].x, nodes[i].y - 1.6);
+        g.lineTo(nodes[k].x, nodes[k].y - 1.6);
+      }
+      g.strokeStyle = '#d9ebfac0';
+      g.lineWidth = 1.7;
+      g.stroke();
       for (const b of bulbs) {
         const n = nodes[b.node];
         const flicker = b.blink > now ? (Math.sin(now * .09) > 0 ? 1 : .1) : b.on ? 1 : 0;
@@ -527,6 +535,12 @@ function installPhysics() {
         g.lineWidth = 1;
         g.fillRect(-3, -1, 6, 8);
         g.strokeRect(-3, -1, 6, 8);
+        if (b.snow > .08) {
+          g.fillStyle = '#e4f3ff';
+          g.beginPath();
+          g.ellipse(0, -.5, 3.6 + b.snow * 1.6, .8 + b.snow * 4, 0, TAU / 2, TAU);
+          g.fill();
+        }
         g.fillStyle = flicker > .5 ? COLOURS[b.colour] : '#2b3640';
         g.fill(GLASS);
         g.fillStyle = flicker > .5 ? '#fffbdd' : '#5d6b75';
@@ -539,10 +553,10 @@ function installPhysics() {
 
     // Ledges: the real top edge of every letter, read back from the headline as the browser set it.
     const BIN = 2;
-    let ledges = [], reach = null;
+    let ledges = [], reach = null, floor = null;
     function ledge(x0, count, bottom, depth) {
       return { x0, count, bottom, depth, top: new Float32Array(count).fill(Infinity),
-        cap: new Float32Array(count), snow: new Float32Array(count), dirty: true };
+        cap: new Float32Array(count), snow: new Float32Array(count) };
     }
     function finish(l) {
       // Snow rounds off towards an edge and slips off anything steep.
@@ -555,8 +569,8 @@ function installPhysics() {
         run = i < l.count - 1 && joined(i, i + 1) ? run + BIN : 0;
         const slope = Math.abs((l.top[Math.min(l.count - 1, i + 2)] || 0) - (l.top[Math.max(0, i - 2)] || 0)) / (4 * BIN);
         const flat = Number.isFinite(slope) ? clamp(1.25 - slope, 0, 1) : .6;
-        l.cap[i] = l.top[i] < Infinity ? Math.min(l.depth, .8 + Math.sqrt(Math.min(edge[i], run)) * 1.7) * flat : 0;
-        l.snow[i] = l.cap[i] * (.4 + .22 * Math.sin(i * .045) + .1 * Math.sin(i * .21));
+        l.cap[i] = l.top[i] < Infinity ? Math.min(l.depth, .8 + Math.sqrt(Math.min(edge[i], run)) * 2.4) * flat : 0;
+        l.snow[i] = l.cap[i] * (.14 + .08 * Math.sin(i * .045) + .05 * Math.sin(i * .21));
       }
       ledges.push(l);
     }
@@ -588,7 +602,7 @@ function installPhysics() {
         pen.font = font;
         for (const c of row) pen.fillText(c.text, c.x - x0, rise);
         const data = pen.getImageData(0, 0, w, h).data;
-        const l = ledge(x0, Math.floor(w / BIN), row[0].y + rise, clamp(size * (size < 60 ? .07 : .095), 2.2, 12));
+        const l = ledge(x0, Math.floor(w / BIN), row[0].y + rise, clamp(size * (size < 60 ? .1 : .125), 3, 16));
         for (let i = 0; i < l.count; i++) for (let y = 0; y < h; y++)
           if (data[(y * w + i * BIN) * 4 + 3] > 120) { l.top[i] = row[0].y + y; break; }
         finish(l);
@@ -596,12 +610,44 @@ function installPhysics() {
       air.walls(glyphs, font);
       const action = one(intro, '.mystery-action')?.getBoundingClientRect();
       if (action) {
-        const l = ledge(action.left - box.left + 5, Math.floor((action.width - 10) / BIN), action.bottom - box.top, 5);
+        const l = ledge(action.left - box.left + 5, Math.floor((action.width - 10) / BIN), action.bottom - box.top, 8);
         l.top.fill(action.top - box.top + 1);
         finish(l);
       }
       reach = { top: Math.min(...ledges.map(l => l.bottom)) - size * 1.25, left: Math.min(...ledges.map(l => l.x0)),
         right: Math.max(...ledges.map(l => l.x0 + l.count * BIN)) };
+      // The bank along the bottom, where every flake that misses the rest comes down.
+      floor = ledge(0, Math.ceil(width / BIN) + 1, height, clamp(width * .02, 15, 30));
+      floor.top.fill(height);
+      for (let i = 0; i < floor.count; i++) {
+        floor.cap[i] = floor.depth * (.62 + .24 * Math.sin(i * .013 + 1) + .14 * Math.sin(i * .041));
+        floor.snow[i] = floor.cap[i] * .15;
+      }
+      ledges.push(floor);
+    }
+    // What lies still fills up by itself in under a minute; what lands on it shows at once.
+    function pile(l, at, size, spread) {
+      for (let j = Math.max(0, at - spread); j <= Math.min(l.count - 1, at + spread); j++)
+        l.snow[j] = Math.min(l.cap[j], l.snow[j] + size * (1 - Math.abs(j - at) / (spread + 1)));
+    }
+    const centre = r => { const long = r.length + r.ext;
+      return r.state === 'hang' ? { x: r.homeX - Math.sin(r.angle) * long, y: Math.cos(r.angle) * long } : r; };
+    function settle(dt) {
+      for (const l of ledges) for (let i = 0; i < l.count; i++)
+        if (l.snow[i] < l.cap[i]) l.snow[i] = Math.min(l.cap[i], l.snow[i] + l.cap[i] * dt * (.016 + .009 * Math.sin(i * .083)));
+      for (const r of records) {
+        if (r.state === 'gone') { r.snow = 0; continue; }
+        if (r.state === 'hang' && !r.hold.held && Math.abs(r.spin) < .9 && Math.abs(r.extV) < 120) { r.snow = Math.min(1, r.snow + dt / 40); continue; }
+        const off = r.snow * Math.min(1, dt * 5), at = centre(r);
+        r.snow -= off;
+        if (Math.random() < off * r.radius * .7) { const a = rand(-.9, .9);
+          puff(at.x + Math.sin(a) * r.radius, at.y - Math.cos(a) * r.radius - 3, (r.state === 'hang' ? -r.spin * r.length * .5 : r.vx * .4) + rand(-30, 30), rand(-50, 10)); }
+      }
+      for (const b of bulbs) {
+        if (b.heat < .2 && Math.abs(b.spin) < 5) { b.snow = Math.min(1, b.snow + dt * b.pace); continue; }
+        if (b.snow > .2 && Math.random() < .5) puff(nodes[b.node].x, nodes[b.node].y - 3, b.vx * .4 + rand(-25, 25), rand(-30, 0), rand(.8, 1.6));
+        b.snow *= Math.exp(-dt * 7);
+      }
     }
 
     // Flakes drift behind the words. Powder falls in front of them, lands on a ledge or is knocked off one.
@@ -646,7 +692,7 @@ function installPhysics() {
     }
 
     function powderStep(dt) {
-      due += dt * clamp(width / 60, 7, 24);
+      due += dt * clamp(width / 45, 9, 32);
       while (due > 1) {
         due--;
         if (reach && powder.length < FULL * .6) powder.push({ x: rand(reach.left, reach.right), y: reach.top - rand(0, 60),
@@ -667,8 +713,7 @@ function installPhysics() {
           const over = p.y - (l.top[i] - l.snow[i]);
           if (over < 0 || over > 16) continue;
           if (p.vy < 0) continue;
-          for (let j = Math.max(0, i - 4); j <= Math.min(l.count - 1, i + 4); j++)
-            l.snow[j] = Math.min(l.cap[j], l.snow[j] + p.r * .34 * (1 - Math.abs(j - i) / 5));
+          pile(l, i, p.r * .5, 5);
           return false;
         }
         return p.life > 0 && p.y < height + 6;
@@ -678,6 +723,24 @@ function installPhysics() {
     function drawFront() {
       const g = front.ctx;
       g.clearRect(0, 0, front.w, front.h);
+      // Moonlit rather than white, so the page stays dark.
+      const bank = g.createLinearGradient(0, height - 30, 0, height);
+      bank.addColorStop(0, '#d3e6f6');
+      bank.addColorStop(1, '#55748f');
+      // On a record it sits on the rim, upright however the record hangs.
+      g.fillStyle = '#e4f3ff';
+      for (const r of records) {
+        if (r.state === 'gone' || r.snow < .04) continue;
+        const { x, y } = centre(r), deep = r.snow * r.radius * .24;
+        g.beginPath();
+        g.arc(x, y, r.radius - 1, -TAU / 4 - 1.02, -TAU / 4 + 1.02);
+        for (let k = 10; k >= -10; k--) {
+          const a = k * .102;
+          g.lineTo(x + Math.sin(a) * r.radius, y - Math.cos(a) * r.radius - deep * Math.cos(k * .157) ** .7 * (1 + .1 * Math.sin(k * 1.3)));
+        }
+        g.closePath();
+        g.fill();
+      }
       for (const l of ledges) {
         let i = 0;
         while (i < l.count) {
@@ -692,8 +755,9 @@ function installPhysics() {
           g.lineTo(l.x0 + (i - 1) * BIN + 1, l.top[i - 1] + .8);
           for (let j = i - 1; j >= from; j--) g.lineTo(l.x0 + j * BIN, l.top[j] + .8);
           g.closePath();
-          g.fillStyle = '#e4f3ff';
+          g.fillStyle = l === floor ? bank : '#e4f3ff';
           g.fill();
+          if (l === floor) continue;
           // A cool shadow under the drift keeps the cream letters crisp.
           g.beginPath();
           for (let j = from; j < i; j++) g[j === from ? 'moveTo' : 'lineTo'](l.x0 + j * BIN, l.top[j] + .9);
@@ -728,7 +792,19 @@ function installPhysics() {
         f.vy = f.vy * drag + breeze[1] * (1 - drag) * .9;
         f.x += (Math.sin(now * .0008 + f.phase) * 13 + f.vx) * dt;
         f.y += (8 + f.r * 11 + f.vy) * dt;
-        if (f.y > height + 4) { f.y = -3; f.x = Math.random() * width; }
+        let down = f.y > height + 4;
+        if (floor && !down) {
+          const i = clamp(Math.floor(f.x / BIN), 0, floor.count - 1);
+          if (f.y > height - floor.snow[i]) { pile(floor, i, f.r * .7, 14); down = true; }
+          else for (const r of records) {
+            if (r.state !== 'hang') continue;
+            const at = centre(r), dx = f.x - at.x;
+            if (Math.abs(dx) > r.radius * .8) continue;
+            const rim = f.y - at.y + Math.sqrt(r.radius * r.radius - dx * dx);
+            if (rim > 0 && rim < 5) { r.snow = Math.min(1, r.snow + .05); down = true; }
+          }
+        }
+        if (down) { f.y = -3; f.x = Math.random() * width; }
         if (f.x < -4) f.x = width + 3;
         if (f.x > width + 4) f.x = -3;
         const side = Math.abs(f.x / width - .5) * 2; // fainter behind the words
@@ -747,7 +823,7 @@ function installPhysics() {
     // The two records hang on springy string. Pull one too far and the string lets go: throw it, and it rolls
     // over the headline and off the page. A new one comes down in its place.
     const records = [...trim.querySelectorAll('i')].map((el, i) => ({
-      el, side: i ? -1 : 1, state: 'hang', angle: 0, spin: 0, ext: 0, extV: 0, x: 0, y: 0, vx: 0, vy: 0, turn: 0, turnV: 0, age: 0
+      el, side: i ? -1 : 1, state: 'hang', angle: 0, spin: 0, ext: 0, extV: 0, x: 0, y: 0, vx: 0, vy: 0, turn: 0, turnV: 0, age: 0, snow: 0
     }));
     const pivot = r => ({ x: r.homeX, y: 0 });
 
@@ -765,7 +841,7 @@ function installPhysics() {
       r.el.classList.toggle('loose', r.state !== 'hang');
     }
     function rehang(r) {
-      Object.assign(r, { state: 'hang', angle: r.side * .12, spin: 0, ext: -r.length - r.radius - 20, extV: 0, age: 0 });
+      Object.assign(r, { state: 'hang', angle: r.side * .12, spin: 0, ext: -r.length - r.radius - 20, extV: 0, age: 0, snow: 0 });
       r.el.style.visibility = '';
       place(r);
     }
@@ -975,6 +1051,7 @@ function installPhysics() {
         stir(Math.max(dt, .001));
         air.step(dt);
         powderStep(dt);
+        settle(dt);
         snowfall(dt, now);
         drawWire(now);
         drawFront();
